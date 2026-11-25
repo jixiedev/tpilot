@@ -2641,3 +2641,76 @@ package. The reasons and the rules for new code are in
 
 Earlier sections of this file and `docs/superpowers/` keep the old paths; they
 describe the layout as it was then.
+
+## Chat history sidebar (2026-11-25)
+
+### Why (design discussion)
+
+The user wants past conversations listed on the left of `/lead` and
+`/databot`, like other chat apps, and asked how much of that is backend work.
+Conversations were already durable: every thread's full state is in the SQLite
+checkpointer, with the owner's `user_id` in it. Three things were missing:
+
+1. **No list.** LangGraph's saver can't cheaply answer "this user's threads,
+   newest first, for this page". Scanning every checkpoint grows with history.
+2. **No title or timestamps.** Checkpoints have neither in a queryable form.
+3. **No way to reopen a thread.** CopilotKit's `connect` (sent when the chat
+   switches to an explicit thread id) is answered by the Next.js
+   `InMemoryAgentRunner`, which only knows threads run since that Next.js
+   process started. It is also shared by everyone, so any visitor who knows a
+   thread id could replay another user's conversation.
+
+### Decision
+
+- **Thread index table** `ui_threads` in the checkpoint DB (same connection):
+  `thread_id` (PK), `agent` (`lead`/`databot`), `user_id`, `title`,
+  `created_at`, `updated_at`; index on `(user_id, agent, updated_at)`. Code:
+  `tahoepilot/server/threads.py` (`ThreadIndex`).
+- **Written on every run** by `POST /agui/{agent}`: the first run inserts the
+  row with a title, later runs bump `updated_at`. The title is the first user
+  message, whitespace-collapsed and cut to 80 characters. That's free and good
+  enough to start with; an LLM title can come later and only changes this
+  insert.
+- **Ownership.** A thread belongs to the user and agent page that first ran
+  it. Every thread endpoint, including runs, returns **404** for a thread
+  owned by someone else or by the other page (404, not 403, so ids can't be
+  probed). Threads from before the table exist only in checkpoints: they are
+  readable if the checkpoint's `user_id` matches, and the next run adds the
+  row. They are not listed until then (no backfill).
+- **Endpoints** (all under `[agui].base_path`, with the same user resolution
+  as runs):
+
+  | Method | Path | Does |
+  |--------|------|------|
+  | GET | `/agui/{agent}/threads?limit=` | The caller's threads for that page, newest first |
+  | GET | `/agui/{agent}/threads/{id}/events` | Replay as AG-UI events: `RUN_STARTED`, `STATE_SNAPSHOT`, `MESSAGES_SNAPSHOT`, then `RUN_FINISHED` (with the interrupt outcome if the thread is paused at a gate) |
+  | PATCH | `/agui/{agent}/threads/{id}` | Rename (`{"title": ...}`) |
+  | DELETE | `/agui/{agent}/threads/{id}` | Delete the row **and** the thread's checkpoints |
+
+- **Reopening uses CopilotKit's own path.** The sidebar calls
+  `setActiveThreadId(id)`; `CopilotChat` then calls `connect`. The Next.js
+  route's runner (`BackendHistoryRunner`, subclass of `InMemoryAgentRunner`)
+  answers it by asking the backend for `/threads/{id}/events`, which also
+  enforces ownership. Only when the thread is running in this Next.js process
+  does it hand over to the in-memory runner, so the client joins the live
+  stream. A 404 or backend failure replays nothing. A replayed paused thread
+  shows its gate again, because the interrupt outcome sets `pendingInterrupts`
+  as a live run does.
+- **Messages come from the checkpoint**, with the original ids, so the next
+  run is a plain continuation for the adapter (no regenerate). State is
+  filtered to the graph's output keys, as live `STATE_SNAPSHOT`s are.
+- **Frontend.** `ChatHistorySidebar` (left column on both pages) lists the
+  page's threads via `/api/threads/{agent}`, highlights the open one, and
+  supports rename and delete. It refreshes on mount, on thread switch and after
+  each run, and is disabled while a run is in progress.
+
+### Guardrails
+
+- The run-endpoint hook is best effort: an index write failure is logged and
+  the run goes on. The ownership check is not best effort: it always runs.
+- Deleting the open thread starts a new chat. Delete asks the user to confirm
+  first.
+- Known gap: with `subagent_visibility = "inline"`, a specialist's streamed
+  steps are shown live but are not in the lead's checkpoint messages, so a
+  reopened lead thread shows the `delegate` call and its result, not every
+  inner step.

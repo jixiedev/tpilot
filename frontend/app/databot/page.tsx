@@ -8,6 +8,8 @@ import {
 } from "@copilotkit/react-core/v2";
 import { ColorSchemeToggle } from "../providers";
 import { DatabotNewChatButton } from "../components/DatabotNewChatButton";
+import { ChatHistorySidebar } from "../components/ChatHistorySidebar";
+import { resetDatabotAgentView } from "../components/databotClientReset";
 import { DatabotSessionProvider, useDatabotSession } from "../components/DatabotSessionContext";
 import { DatabotMessageView } from "../components/DatabotMessageView";
 import { DatabotSidePanels } from "../components/DatabotSidePanels";
@@ -63,6 +65,7 @@ export default function DatabotPage() {
       </header>
 
       <div className="databot-layout">
+        <ChatHistorySidebar agentId={DATABOT_AGENT_ID} resetAgentView={resetDatabotAgentView} />
         <div className="databot-chat-column" data-testid="databot-chat-column">
           <CopilotChat
             messageView={DatabotMessageView as unknown as typeof CopilotChatMessageView}

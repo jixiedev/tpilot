@@ -56,6 +56,7 @@ from tahoepilot.agent.runtime import TahoeRuntimeHelper
 from ag_ui_langgraph import LangGraphAgent  # add_langgraph_fastapi_endpoint no longer used
 from tahoepilot.server.auth import AuthError, DirectoryUnavailable, auth_config, login, user_from_request
 from tahoepilot.server.history import AguiHistoryRepair
+from tahoepilot.server.threads import ThreadIndex, ThreadRecord, first_user_text, replay_events
 from tahoepilot.memory.profile_store import resolve_user_id
 from tahoepilot.settings.runtime_config import ensure_runtime_dirs, get_runtime_paths
 from tahoepilot.settings.server_config import get_server_config
@@ -201,6 +202,7 @@ class CheckpointStore:
         self.path = path
         self.saver: AsyncSqliteSaver | None = None
         self._conn: aiosqlite.Connection | None = None
+        self._threads: ThreadIndex | None = None
         self._lock = asyncio.Lock()
 
     async def get(self) -> AsyncSqliteSaver:
@@ -212,6 +214,14 @@ class CheckpointStore:
                 self.saver = saver
         return self.saver
 
+    async def threads(self) -> ThreadIndex:
+        """The chat-history index, on the checkpointer's connection."""
+        await self.get()
+        if self._threads is None:
+            assert self._conn is not None
+            self._threads = ThreadIndex(self._conn)
+        return self._threads
+
     async def close(self) -> None:
         if self._conn is not None:
             try:
@@ -219,6 +229,7 @@ class CheckpointStore:
             except Exception:  # pragma: no cover - shutdown best effort
                 logger.exception("failed to close checkpoint connection cleanly")
         self._conn = None
+        self._threads = None
         self.saver = None
 
 
@@ -542,12 +553,113 @@ async def agui_endpoint(agent_name: str, input_data: RunAgentInput, request: Req
     # ``self.active_run``, so a shared instance breaks under concurrency.
     request_agent = runtime.agent.clone()
     user_id = await _request_user_id(request, runtime, input_data.thread_id)
+    await _record_run(agent_name, runtime, input_data, user_id)
     input_data, request_agent.config = bind_run_user(input_data, request_agent.config, user_id)
     _log_schema_keys(request_agent, input_data.thread_id)
     return StreamingResponse(
         _stream_events(request_agent, input_data, encoder),
         media_type=encoder.get_content_type(),
     )
+
+
+async def _owned_thread(
+    agent_name: str, runtime: AguiRuntime, thread_id: str, user_id: str
+) -> ThreadRecord | None:
+    """The thread's index row if ``user_id`` may use it on this page, else HTTP 404.
+
+    No row: a new thread (allowed), or one from before the index, which is
+    allowed only when its checkpoint names the same user. 404 rather than 403,
+    so thread ids cannot be probed.
+    """
+    index = await CHECKPOINTS.threads()
+    record = await index.get(thread_id)
+    if record is not None:
+        if record.user_id != user_id or record.agent != agent_name:
+            raise HTTPException(status_code=404, detail="thread not found")
+        return record
+    graph = getattr(runtime.graph, "_graph", runtime.graph)
+    snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    owner = (snapshot.values or {}).get("user_id")
+    if owner is not None and owner != user_id:
+        raise HTTPException(status_code=404, detail="thread not found")
+    return None
+
+
+async def _record_run(
+    agent_name: str, runtime: AguiRuntime, input_data: RunAgentInput, user_id: str
+) -> None:
+    """Check the caller owns the thread, then add it to / bump it in the history index."""
+    await _owned_thread(agent_name, runtime, input_data.thread_id, user_id)
+    try:
+        index = await CHECKPOINTS.threads()
+        await index.touch(
+            input_data.thread_id,
+            agent=agent_name,
+            user_id=user_id,
+            title=first_user_text(input_data.messages or []) or "",
+        )
+    except Exception:  # noqa: BLE001 - history is best effort; the run goes on
+        logger.exception("could not record thread %s in the history index", input_data.thread_id)
+
+
+async def _thread_request(
+    agent_name: str, thread_id: str, request: Request
+) -> tuple[AguiRuntime, ThreadRecord | None]:
+    runtime = _runtime(request, agent_name)
+    await runtime.ensure_built()
+    user_id = await _request_user_id(request, runtime, thread_id)
+    return runtime, await _owned_thread(agent_name, runtime, thread_id, user_id)
+
+
+@app.get(f"{AGUI_PATH}/{{agent_name}}/threads")
+async def list_threads(agent_name: str, request: Request, limit: int = 50) -> dict:
+    """The caller's threads on this page, newest first."""
+    runtime = _runtime(request, agent_name)
+    await runtime.ensure_built()
+    # No thread to fall back on: the header / session user, else the default.
+    user_id = await _request_user_id(request, runtime, "")
+    index = await CHECKPOINTS.threads()
+    records = await index.list(user_id=user_id, agent=agent_name, limit=max(1, min(limit, 200)))
+    return {"threads": [r.public() for r in records]}
+
+
+@app.get(f"{AGUI_PATH}/{{agent_name}}/threads/{{thread_id}}/events")
+async def thread_events(agent_name: str, thread_id: str, request: Request) -> dict:
+    """AG-UI events that show the thread again (answers CopilotKit's ``connect``)."""
+    runtime, record = await _thread_request(agent_name, thread_id, request)
+    if record is None:
+        graph = getattr(runtime.graph, "_graph", runtime.graph)
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        if not snapshot.values:
+            raise HTTPException(status_code=404, detail="thread not found")
+    events = await replay_events(runtime.agent, thread_id)
+    return {"events": [e.model_dump(mode="json", by_alias=True, exclude_none=True) for e in events]}
+
+
+class ThreadRenameBody(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+
+
+@app.patch(f"{AGUI_PATH}/{{agent_name}}/threads/{{thread_id}}")
+async def rename_thread(agent_name: str, thread_id: str, body: ThreadRenameBody, request: Request) -> dict:
+    _, record = await _thread_request(agent_name, thread_id, request)
+    if record is None:
+        raise HTTPException(status_code=404, detail="thread not found")
+    index = await CHECKPOINTS.threads()
+    await index.rename(thread_id, body.title)
+    return {"thread": (await index.get(thread_id)).public()}  # type: ignore[union-attr]
+
+
+@app.delete(f"{AGUI_PATH}/{{agent_name}}/threads/{{thread_id}}")
+async def delete_thread(agent_name: str, thread_id: str, request: Request) -> dict:
+    """Delete the thread's index row and every checkpoint it has."""
+    _, record = await _thread_request(agent_name, thread_id, request)
+    if record is None:
+        raise HTTPException(status_code=404, detail="thread not found")
+    saver = await CHECKPOINTS.get()
+    await saver.adelete_thread(thread_id)
+    await (await CHECKPOINTS.threads()).delete(thread_id)
+    return {"ok": True}
 
 
 @app.get(f"{AGUI_PATH}/{{agent_name}}/health")

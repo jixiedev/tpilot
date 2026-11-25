@@ -28,7 +28,7 @@ AsyncSqliteSaver  ([paths].checkpoint_db in runtime.toml)
 | Component | Holds | Authoritative? | Lifetime |
 |---|---|---|---|
 | Browser: CopilotKit client agent (`useAgent({agentId: "lead"})`) | `threadId`, a message list, `state` (copy of the agent state), `pendingInterrupts` | No, a copy | Browser tab |
-| Next.js: `CopilotRuntime`, `InMemoryAgentRunner` | UI thread metadata only | No | Next.js process |
+| Next.js: `CopilotRuntime`, `BackendHistoryRunner` (an `InMemoryAgentRunner`) | Live runs; `connect` replays a thread from the backend (chat history, see CHAT_OPTIMIZATION.md) | No | Next.js process |
 | FastAPI: `tahoepilot/server/app.py` | The built graph per front agent (`app.state.runtimes`); one shared checkpointer (`CHECKPOINTS`) | No per-thread state | Process |
 | Adapter: `LangGraphAgent` clone | Per-run scratch (`active_run`: run id, mode, schema keys, interrupts) | No | One request |
 | Checkpointer: `AsyncSqliteSaver` | Full state of every thread, a checkpoint per super-step, nested specialist checkpoints | **Yes** | Disk (EBS in k8s) |

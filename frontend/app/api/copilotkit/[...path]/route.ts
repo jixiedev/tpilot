@@ -1,10 +1,10 @@
 import { HttpAgent } from "@ag-ui/client";
 import {
   CopilotRuntime,
-  InMemoryAgentRunner,
   createCopilotRuntimeHandler,
 } from "@copilotkit/runtime/v2";
 import { AGUI_BACKEND_URL, backendAuthHeaders } from "../../../lib/auth";
+import { BackendHistoryRunner } from "../../../lib/backendHistoryRunner";
 
 // ---------------------------------------------------------------------------
 // Path B wiring (see tahoepilot/server/app.py and langgraph.json http.app).
@@ -44,8 +44,10 @@ const runtime = new CopilotRuntime({
     };
   },
   // SSE mode. The real conversation state lives in checkpoints.sqlite
-  // (set up in tahoepilot/server/app.py), this only holds UI thread metadata.
-  runner: new InMemoryAgentRunner(),
+  // (set up in tahoepilot/server/app.py). Runs stream through the in-memory
+  // runner; reopening a thread (``connect``) replays it from the backend, which
+  // checks the visitor owns it (lib/backendHistoryRunner.ts).
+  runner: new BackendHistoryRunner(),
 });
 
 const handler = createCopilotRuntimeHandler({

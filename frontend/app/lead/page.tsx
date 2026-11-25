@@ -16,6 +16,7 @@ import { LeadToolRenderers } from "../components/lead/LeadToolRenderers";
 import { LeadWorkspace } from "../components/lead/LeadWorkspace";
 import { SqlReviewGate } from "../components/lead/SqlReviewGate";
 import { resetLeadAgentView } from "../components/lead/leadClientReset";
+import { ChatHistorySidebar } from "../components/ChatHistorySidebar";
 
 const SPECIALISTS = [
   { id: "warehouse", name: "Warehouse", text: "data questions, with every query reviewed by you" },
@@ -51,6 +52,7 @@ export default function LeadPage() {
           </header>
 
           <div className="lead-layout">
+            <ChatHistorySidebar agentId={LEAD_AGENT_ID} resetAgentView={resetLeadAgentView} />
             <section className="lead-chat-column" data-testid="lead-chat-column">
               <CopilotChat
                 // A plain component fills the slot; the slot type expects the built-in view.
