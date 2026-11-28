@@ -1,6 +1,7 @@
 # One image for all TahoePilot components; pick one with the first argument.
 #
 #   docker build -f docker/Dockerfile -t tahoepilot .            (from repo root)
+#   make -C docker docker-build docker-push                     (ECR wish/tahoepilot; see docker/Makefile)
 #   docker run -p 8000:8000 --env-file secrets.env -v $PWD/config:/tahoepilot/config tahoepilot backend
 #   docker run -p 3000:3000 -v $PWD/config:/tahoepilot/config tahoepilot frontend
 #   docker run -p 3000:3000 -p 8000:8000 --env-file secrets.env tahoepilot all
