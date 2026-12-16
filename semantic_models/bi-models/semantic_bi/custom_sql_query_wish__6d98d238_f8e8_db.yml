@@ -1,0 +1,315 @@
+version: 2
+
+models:
+  - name: custom_sql_query_wish__6d98d238_f8e8_db
+    description: >
+      WSS data-for-download Custom SQL for Tableau Supply Data / wss data
+      for download. Logical view over supply.merchant_quality_score LEFT
+      JOIN wish.dim_all_merchants on merchant_id. Exposes MQS batch day,
+      WSS tier / card type, organic and final scores, 90-day operational
+      rates, and compliance incident counts, enriched with BD rep and
+      merchant name. Grain is one row per merchant_id × datestr.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: wss data for download
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,6516b330-4876-71d5-90d8-0a284be442a8,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/wss_data_for_download/custom_sql_query_wish__6d98d238_f8e8_db.json
+          physical_tables:
+            - supply.merchant_quality_score
+            - wish.dim_all_merchants
+          hive_models:
+            - merchant_quality_score
+            - wish__dim_all_merchants
+        grain: >
+          One row per merchant_id × datestr from merchant_quality_score
+          after LEFT JOIN wish.dim_all_merchants on merchant_id.
+          dim_all_merchants is 1:1 on merchant_id; no fan-out expected.
+          Filter metric_time / date to MAX(date) for the latest published
+          MQS batch (table is unpartitioned and appends batches).
+        usage: >
+          Group by date, merchant_id, merchant_name, bd_rep, wss_tier,
+          and/or card_type. Sum incident counts and is_overwrite; average
+          scores and 90-day rates. Prefer date = MAX(date) for the current
+          scorecard download.
+        query_time_group_by:
+          - date
+          - merchant_id
+          - merchant_name
+          - bd_rep
+          - wss_tier
+          - card_type
+        parity_notes:
+          - >
+            Preserved LEFT JOIN wish.dim_all_merchants on merchant_id —
+            MQS rows without a dim match keep null bd_rep / merchant_name.
+          - >
+            date = merchant_quality_score.datestr (Hive wrapper already
+            casts source varchar YYYY-MM-DD to date); day grain.
+          - >
+            score_organic = score_layer3; score / rates / counts /
+            is_overwrite / card_type / wss_tier from merchant_quality_score;
+            bd_rep / merchant_name from wish__dim_all_merchants.
+          - >
+            No datestr / latest-batch filter in view.sql — left as
+            query-time (filter date to MAX(date) for current download).
+          - >
+            Measure aggs follow MQS semantics (average for scores/rates,
+            sum for counts / is_overwrite). Tableau default SUM on rates
+            would differ if left unchanged in the workbook.
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_wish_6d98d238_f8e8_db
+    agg_time_dimension: date
+    primary_entity: wss_download_row
+
+    columns:
+      - name: date
+        description: >
+          MQS pipeline batch / snapshot calendar day from
+          merchant_quality_score.datestr. Every row in a load shares one
+          datestr; prefer MAX(date) for latest publish. Day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: date
+
+      - name: bd_rep
+        description: >
+          BD representative from wish.dim_all_merchants (nullable on
+          unmatched LEFT JOIN).
+        dimension:
+          type: categorical
+          label: bd_rep
+
+      - name: merchant_id
+        description: >
+          Wish merchant identifier from merchant_quality_score. Join key
+          to dim_all_merchants; grain key with date.
+        dimension:
+          type: categorical
+          label: merchant_id
+
+      - name: wss_tier
+        description: >
+          Wish Seller Standard tier from merchant_quality_score (Ban,
+          Bronze, Silver, Gold, Platinum, Unassessed, or null).
+        dimension:
+          type: categorical
+          label: wss_tier
+
+      - name: merchant_name
+        description: >
+          Merchant display name from wish.dim_all_merchants (nullable on
+          unmatched LEFT JOIN).
+        dimension:
+          type: categorical
+          label: merchant_name
+
+      - name: card_type
+        description: >
+          MQS card / lifecycle segment from merchant_quality_score
+          (regular, progressive, early_stage).
+        dimension:
+          type: categorical
+          label: card_type
+
+      - name: score_organic
+        description: >
+          Layer-3 organic MQS score (score_layer3) before final overwrite
+          / policy floors, at merchant × batch grain.
+
+      - name: score
+        description: >
+          Final Merchant Quality Score after overwrite and policy floors,
+          at merchant × batch grain.
+
+      - name: is_overwrite
+        description: >
+          Manual MQS overwrite flag (0/1) at merchant × batch grain.
+
+      - name: rating_avg_d90
+        description: >
+          Merchant 90-day average product rating (pre-computed rate at
+          merchant × batch grain).
+
+      - name: logistics_refund_count_rate_d90
+        description: >
+          Merchant 90-day logistics refund rate (pre-computed at merchant
+          × batch grain).
+
+      - name: quality_refund_count_rate_d90
+        description: >
+          Merchant 90-day quality refund rate (pre-computed at merchant ×
+          batch grain).
+
+      - name: released_to_tracking_confirmed_days_avg_d90
+        description: >
+          Mean released→tracking-confirmed days in the 90-day window
+          (pre-computed at merchant × batch grain).
+
+      - name: order_fulfillment_rate
+        description: >
+          Merchant order fulfillment rate at the MQS feature snapshot
+          (pre-computed at merchant × batch grain).
+
+      - name: valid_tracking_rate
+        description: >
+          Merchant valid tracking rate at the MQS feature snapshot
+          (pre-computed at merchant × batch grain).
+
+      - name: repeat_ip_infringement_count
+        description: >
+          Repeat IP infringement incident count at merchant × batch grain.
+
+      - name: product_swapped_count
+        description: >
+          Product swapped incident count at merchant × batch grain.
+
+      - name: merchant_harassment_count
+        description: >
+          Merchant harassment incident count at merchant × batch grain.
+
+      - name: invalid_eu_responsible_person_count
+        description: >
+          Invalid EU responsible person incident count at merchant ×
+          batch grain.
+
+      - name: fake_tracking_count
+        description: >
+          Fake tracking incident count at merchant × batch grain.
+
+      - name: misleading_listing_count
+        description: >
+          Misleading listing incident count at merchant × batch grain.
+
+    metrics:
+      - name: score_organic
+        type: simple
+        label: score_organic
+        description: >
+          Average layer-3 organic MQS score (score_layer3) at view grain.
+        agg: average
+        expr: score_organic
+
+      - name: score
+        type: simple
+        label: score
+        description: >
+          Average final Merchant Quality Score at view grain.
+        agg: average
+        expr: score
+
+      - name: is_overwrite
+        type: simple
+        label: is_overwrite
+        description: >
+          Sum of is_overwrite (0/1) — count of merchants with active
+          manual MQS overwrite in the batch.
+        agg: sum
+        expr: is_overwrite
+        fill_nulls_with: 0
+
+      - name: rating_avg_d90
+        type: simple
+        label: rating_avg_d90
+        description: >
+          Average of merchant 90-day average product ratings.
+        agg: average
+        expr: rating_avg_d90
+
+      - name: logistics_refund_count_rate_d90
+        type: simple
+        label: logistics_refund_count_rate_d90
+        description: >
+          Average of merchant 90-day logistics refund rates.
+        agg: average
+        expr: logistics_refund_count_rate_d90
+
+      - name: quality_refund_count_rate_d90
+        type: simple
+        label: quality_refund_count_rate_d90
+        description: >
+          Average of merchant 90-day quality refund rates.
+        agg: average
+        expr: quality_refund_count_rate_d90
+
+      - name: released_to_tracking_confirmed_days_avg_d90
+        type: simple
+        label: released_to_tracking_confirmed_days_avg_d90
+        description: >
+          Average of mean released→tracking-confirmed days (90d window).
+        agg: average
+        expr: released_to_tracking_confirmed_days_avg_d90
+
+      - name: order_fulfillment_rate
+        type: simple
+        label: order_fulfillment_rate
+        description: >
+          Average of merchant order fulfillment rates.
+        agg: average
+        expr: order_fulfillment_rate
+
+      - name: valid_tracking_rate
+        type: simple
+        label: valid_tracking_rate
+        description: >
+          Average of merchant valid tracking rates.
+        agg: average
+        expr: valid_tracking_rate
+
+      - name: repeat_ip_infringement_count
+        type: simple
+        label: repeat_ip_infringement_count
+        description: >
+          Sum of repeat IP infringement incident counts.
+        agg: sum
+        expr: repeat_ip_infringement_count
+        fill_nulls_with: 0
+
+      - name: product_swapped_count
+        type: simple
+        label: product_swapped_count
+        description: >
+          Sum of product swapped incident counts.
+        agg: sum
+        expr: product_swapped_count
+        fill_nulls_with: 0
+
+      - name: merchant_harassment_count
+        type: simple
+        label: merchant_harassment_count
+        description: >
+          Sum of merchant harassment incident counts.
+        agg: sum
+        expr: merchant_harassment_count
+        fill_nulls_with: 0
+
+      - name: invalid_eu_responsible_person_count
+        type: simple
+        label: invalid_eu_responsible_person_count
+        description: >
+          Sum of invalid EU responsible person incident counts.
+        agg: sum
+        expr: invalid_eu_responsible_person_count
+        fill_nulls_with: 0
+
+      - name: fake_tracking_count
+        type: simple
+        label: fake_tracking_count
+        description: >
+          Sum of fake tracking incident counts.
+        agg: sum
+        expr: fake_tracking_count
+        fill_nulls_with: 0
+
+      - name: misleading_listing_count
+        type: simple
+        label: misleading_listing_count
+        description: >
+          Sum of misleading listing incident counts.
+        agg: sum
+        expr: misleading_listing_count
+        fill_nulls_with: 0

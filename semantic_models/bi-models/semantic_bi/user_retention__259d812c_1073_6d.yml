@@ -1,0 +1,376 @@
+version: 2
+
+models:
+  - name: user_retention__259d812c_1073_6d
+    description: >
+      User retention Custom SQL for Tableau Supply Data / MQS Dashboard.
+      Logical view over sweeper_dev.user_purchase_retention LEFT JOIN
+      user_score (avg MQS from wish.fact_trans_detail orders ×
+      supply.merchant_quality_score_log by merchant week), with WSS tier
+      from avg(score). Catalog view.sql rolls to (week_beg_dt, country,
+      tier) with UNION ALL country='ALL'; this model keeps finer
+      retention-row grain with week_beg_dt and tier so MetricFlow
+      reproduces M1/M3/M6 user and GMV retention via count_distinct /
+      sum / ratio.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: MQS Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,35a347fd-c107-c2f4-1433-0bcad5e013a0,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/mqs_dashboard/user_retention__259d812c_1073_6d.json
+          physical_tables:
+            - supply.merchant_quality_score_log
+            - sweeper_dev.user_purchase_retention
+            - wish.fact_trans_detail
+          hive_models:
+            - merchant_quality_score_log
+            - user_purchase_retention
+            - fact_trans_detail
+        grain: >
+          One row per user_purchase_retention natural key (user_id ×
+          o_purchase_date × client × product_category) with country,
+          week_beg_dt = date_trunc('week', o_purchase_date), WSS tier
+          from joined avg(score), and M0/M1/M3/M6 GMV flags. Catalog
+          view.sql is one row per (week_beg_dt, country, tier) plus
+          UNION ALL country='ALL'; MetricFlow rollup by week_beg_dt /
+          country / tier reproduces that grain (omit country for ALL).
+        usage: >
+          Group by metric_time__week (week_beg_dt) plus country and tier
+          to match the Custom SQL extract grain. Omit country for the
+          view.sql country='ALL' rollup. Apply maturity / start windows
+          at query time (see query_time_filters). Use ratio metrics
+          m1_user_retention / m3_user_retention / m6_user_retention and
+          m1_gmv_retention / m3_gmv_retention / m6_gmv_retention.
+        query_time_filters:
+          - "o_purchase_date <= date_add('day', -60, current_date) (Tableau extract M1 maturity lag; not baked into the view)"
+          - "o_purchase_date >= date '2021-01-01' (Tableau extract start; not baked into the view)"
+        query_time_group_by:
+          - week_beg_dt
+          - country
+          - tier
+        query_time_calcs:
+          - name: ddd
+            tableau: "TODAY()"
+            note: >
+              Tableau TODAY() calendar date; do not materialize. Use
+              current_date at query time if needed.
+          - name: Last Refresh
+            note: >
+              Materialized as last_refresh
+              ("Dashboard Last Refresh Time: " || extract_last_updated).
+              Refresh stamp is current_timestamp at query time.
+        parity_notes:
+          - >
+            Omitted view.sql final GROUP BY / UNION ALL country='ALL' and
+            pre-aggregated retention rate columns; finer retention-row
+            grain for MetricFlow count_distinct / sum / ratio. Group by
+            week_beg_dt + country + tier to match extract; omit country
+            for ALL.
+          - >
+            Omitted extract windows o_purchase_date <= date_add('day', -60,
+            current_date) and o_purchase_date >= '2021-01-01' as
+            query-time filters. o_purchase_date is exposed for those
+            filters; week_beg_dt is agg_time_dimension.
+          - >
+            Hive wrappers expose o_purchase_date / dt / datestr as date
+            (not varchar); joins and truncations use date types without
+            the Custom SQL varchar casts.
+          - >
+            Preserved LEFT JOIN user_score on (user_id, o_purchase_date,
+            country). Tier CASE matches view.sql mm CTE (NULL score →
+            UNASSESSED). At fine grain score is already averaged in
+            user_score, so CASE uses the joined score rather than
+            re-averaging across fan-out.
+          - >
+            wss CTE averages score by (week_beg_dt, merchant_id) to match
+            view.sql before joining to orders.
+          - >
+            Orders CTE filters (LTD, order_approved_time,
+            released_to_merchant_time, order_state, dt >= 2020-12-01) and
+            WSS datestr >= 2020-10-01 are kept inside the score / tier
+            path.
+          - >
+            merchant_quality_score_log may have multiple inserts per
+            merchant_id × datestr; view.sql avg(score) by week ×
+            merchant is preserved in wss.
+          - >
+            Tableau ddd (TODAY()) is query-time only.
+          - >
+            Multi-week / multi-country / multi-tier queries without those
+            dims in the group-by yield true distinct users / summed GMV
+            (MetricFlow); Tableau AVG(retention) over pre-aggregated
+            slices can differ — call with week_beg_dt / country / tier
+            for sheet parity.
+    semantic_model:
+      enabled: true
+      name: user_retention_259d812c_1073_6d
+    agg_time_dimension: week_beg_dt
+
+    columns:
+      - name: user_retention_row_id
+        description: >
+          Surrogate primary key:
+          week_beg_dt|country|tier|user_id|o_purchase_date|client|product_category.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: user_retention_row
+          description: >
+            One user_purchase_retention row after the user_score LEFT
+            JOIN, attributed to week_beg_dt and WSS tier.
+
+      - name: user_id
+        description: >
+          Buyer user identifier; COUNT(DISTINCT) key for user_cnt and
+          M1/M3/M6 user retention numerators.
+        entity:
+          type: foreign
+          name: user
+          description: Distinct key for cohort users and retained users.
+
+      - name: week_beg_dt
+        description: >
+          Week-start cohort date: date_trunc('week', o_purchase_date).
+          Default metric time; weekly grain matching view.sql.
+        granularity: week
+        dimension:
+          type: time
+          label: week_beg_dt
+
+      - name: o_purchase_date
+        description: >
+          Origin purchase / cohort date from user_purchase_retention.
+          Exposed for query-time extract maturity filters
+          (o_purchase_date <= current_date - 60 days); not the default
+          agg_time_dimension.
+        granularity: day
+        dimension:
+          type: time
+          label: o_purchase_date
+
+      - name: country
+        description: >
+          Country from user_purchase_retention (view.sql a.country). Use
+          query-time rollup without this dimension for country='ALL'.
+        dimension:
+          type: categorical
+          label: country
+
+      - name: tier
+        description: >
+          WSS / MQS tier from avg(score) on the purchase week
+          (UNASSESSED / BAN / BRONZE / SILVER / GOLD / PLATINUM).
+          NULL score maps to UNASSESSED (view.sql ELSE).
+        dimension:
+          type: categorical
+          label: wss tier
+
+      - name: client
+        description: >
+          Client channel from user_purchase_retention; part of natural
+          grain, not a catalog Tableau field.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: product_category
+        description: >
+          Product category from user_purchase_retention; part of natural
+          grain (often null), not a catalog Tableau field.
+        dimension:
+          type: categorical
+          label: product_category
+
+      - name: has_m1_gmv
+        description: >
+          1 when m1_gmv > 0 for this retention row; else 0. Filter helper
+          for m1_retained_users.
+        dimension:
+          type: categorical
+          label: Has M1 GMV
+
+      - name: has_m3_gmv
+        description: >
+          1 when m3_gmv > 0 for this retention row; else 0. Filter helper
+          for m3_retained_users.
+        dimension:
+          type: categorical
+          label: Has M3 GMV
+
+      - name: has_m6_gmv
+        description: >
+          1 when m6_gmv > 0 for this retention row; else 0. Filter helper
+          for m6_retained_users.
+        dimension:
+          type: categorical
+          label: Has M6 GMV
+
+      - name: extract_last_updated
+        description: >
+          CURRENT_TIMESTAMP freshness marker from view.sql (not a business
+          time spine).
+        dimension:
+          type: categorical
+          label: extract_last_updated
+
+      - name: last_refresh
+        description: >
+          Tableau Last Refresh display string:
+          "Dashboard Last Refresh Time: " || extract_last_updated.
+        dimension:
+          type: categorical
+          label: Last Refresh
+
+      - name: m0_gmv
+        description: >
+          Origin-window GMV (m0) from user_purchase_retention; denominator
+          for GMV retention ratios.
+
+      - name: m1_gmv
+        description: >
+          M1-window GMV from user_purchase_retention; numerator for
+          m1_gmv_retention and flag for m1_retained_users.
+
+      - name: m3_gmv
+        description: >
+          M3-window GMV from user_purchase_retention; numerator for
+          m3_gmv_retention and flag for m3_retained_users.
+
+      - name: m6_gmv
+        description: >
+          M6-window GMV from user_purchase_retention; numerator for
+          m6_gmv_retention and flag for m6_retained_users.
+
+    metrics:
+      - name: m1_retained_users
+        type: simple
+        label: M1 retained users
+        description: >
+          Distinct users with m1_gmv > 0 (view.sql COUNT(DISTINCT CASE
+          WHEN m1_gmv > 0 THEN user_id END)).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('user_retention_row__has_m1_gmv') }} = 1"
+
+      - name: m3_retained_users
+        type: simple
+        label: M3 retained users
+        description: >
+          Distinct users with m3_gmv > 0 (view.sql COUNT(DISTINCT CASE
+          WHEN m3_gmv > 0 THEN user_id END)).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('user_retention_row__has_m3_gmv') }} = 1"
+
+      - name: m6_retained_users
+        type: simple
+        label: M6 retained users
+        description: >
+          Distinct users with m6_gmv > 0 (view.sql COUNT(DISTINCT CASE
+          WHEN m6_gmv > 0 THEN user_id END)).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('user_retention_row__has_m6_gmv') }} = 1"
+
+      - name: user_cnt
+        type: simple
+        label: user_cnt
+        description: >
+          Distinct cohort users (view.sql count(distinct user_id)).
+        agg: count_distinct
+        expr: user_id
+
+      - name: m1_user_retention
+        type: ratio
+        label: M1_User_retention
+        description: >
+          m1_retained_users / user_cnt — share of cohort users with
+          m1_gmv > 0 (view.sql M1_User_retention).
+        numerator: m1_retained_users
+        denominator: user_cnt
+
+      - name: m3_user_retention
+        type: ratio
+        label: M3_User_retention
+        description: >
+          m3_retained_users / user_cnt — share of cohort users with
+          m3_gmv > 0 (view.sql M3_User_retention).
+        numerator: m3_retained_users
+        denominator: user_cnt
+
+      - name: m6_user_retention
+        type: ratio
+        label: M6_User_retention
+        description: >
+          m6_retained_users / user_cnt — share of cohort users with
+          m6_gmv > 0 (view.sql M6_User_retention).
+        numerator: m6_retained_users
+        denominator: user_cnt
+
+      - name: m0_gmv
+        type: simple
+        label: M0 GMV
+        description: Sum of origin-window m0_gmv (GMV retention denominator).
+        agg: sum
+        expr: m0_gmv
+        fill_nulls_with: 0
+
+      - name: m1_gmv
+        type: simple
+        label: M1 GMV
+        description: Sum of m1_gmv (GMV retention numerator).
+        agg: sum
+        expr: m1_gmv
+        fill_nulls_with: 0
+
+      - name: m3_gmv
+        type: simple
+        label: M3 GMV
+        description: Sum of m3_gmv (GMV retention numerator).
+        agg: sum
+        expr: m3_gmv
+        fill_nulls_with: 0
+
+      - name: m6_gmv
+        type: simple
+        label: M6 GMV
+        description: Sum of m6_gmv (GMV retention numerator).
+        agg: sum
+        expr: m6_gmv
+        fill_nulls_with: 0
+
+      - name: m1_gmv_retention
+        type: ratio
+        label: M1_GMV_retention
+        description: >
+          sum(m1_gmv) / sum(m0_gmv) (view.sql M1_GMV_retention).
+        numerator: m1_gmv
+        denominator: m0_gmv
+
+      - name: m3_gmv_retention
+        type: ratio
+        label: M3_GMV_retention
+        description: >
+          sum(m3_gmv) / sum(m0_gmv) (view.sql M3_GMV_retention).
+        numerator: m3_gmv
+        denominator: m0_gmv
+
+      - name: m6_gmv_retention
+        type: ratio
+        label: M6_GMV_retention
+        description: >
+          sum(m6_gmv) / sum(m0_gmv) (view.sql M6_GMV_retention).
+        numerator: m6_gmv
+        denominator: m0_gmv
+
+      - name: last_refresh_time
+        type: simple
+        label: Last Refresh Time
+        description: >
+          max(extract_last_updated) — Tableau freshness measure
+          (CURRENT_TIMESTAMP at query).
+        agg: max
+        expr: extract_last_updated

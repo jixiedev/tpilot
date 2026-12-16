@@ -1,0 +1,507 @@
+version: 2
+
+models:
+  - name: agg_daily_cb_representment_risk_datamart_agg_daily_cb_representment_risk_datamart__ce6b4f61_c41b_c9
+    description: >
+      Logical view of risk_datamart.agg_daily_cb_representment for Tableau
+      Product Data / CB incident monthly table / Custom SQL Query. Catalog
+      view.sql is select *; this model refs the Hive wrapper at the same
+      pre-aggregated grain and adds PSP fee / cost expressions for Tableau
+      calculated fields (contest/win/loss rates, fixed cost, net recovered
+      revenue).
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: CB incident monthly table
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,62e8d82f-1e2c-c334-5c6d-969bc2ac0457,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/cb_incident_monthly_table/agg_daily_cb_representment_risk_datamart_agg_daily_cb_representment_risk_datamart__ce6b4f61_c41b_c9.json
+          physical_tables:
+            - risk_datamart.agg_daily_cb_representment
+          hive_models:
+            - agg_daily_cb_representment
+        grain: >
+          One row per Hive cb_representment_row_id (cb_received_date ×
+          payment_type_name × dispute_type_name × primeiropay_cb ×
+          merchant_account_display × transaction_approval_source × reason ×
+          reason_code × cb_type × shipping_country × card_type_translated ×
+          client_type_translated × price_bucket × issuer × refund). Matches
+          catalog select * grain; metrics are pre-aggregated counts/amounts.
+        usage: >
+          Filter/group by cb_received_date plus merchant_account_display,
+          dispute_type_name, payment_type_name, cb_type, shipping_country,
+          card_type_translated, client_type_translated, issuer, reason,
+          reason_code, price_bucket, transaction_approval_source. SUM
+          pre-aggregated measures; contest/win/loss rates are
+          sum(numerator)/sum(denominator). Fee costs use row-grain fee ×
+          count then SUM.
+        query_time_group_by:
+          - cb_received_date
+          - payment_type_name
+          - dispute_type_name
+          - merchant_account_display
+          - transaction_approval_source
+          - reason
+          - reason_code
+          - cb_type
+          - shipping_country
+          - card_type_translated
+          - client_type_translated
+          - price_bucket
+          - issuer
+          - primeiropay_cb
+          - refund
+        parity_notes:
+          - "No joins; single ref to agg_daily_cb_representment (view.sql select *)."
+          - "cb_received_date cast to date; granularity day; agg_time_dimension."
+          - >
+            Fee bound_formulas incorrectly use merchant_account_display in
+            place of fee CASE results; implemented from Tableau formula
+            (CONTAINS → LIKE '%…%').
+          - >
+            Net Recovered Revenue (contested cbs) bound_formula
+            (sum(total_won_amount_usd) - sum(contested_cb_cnt)) looks
+            corrupted; implemented from formula
+            (sum(total_won_amount_usd) - sum(Fixed Cost for Chargeback Contested)).
+          - >
+            Refund / Primeiropay Cb catalog role is measure but both are
+            grain dimensions (0/1 flags); exposed as categorical dimensions
+            (plus primeiropay_cb_name / refund_name labels from Hive).
+          - >
+            Card Scheme Fee / Chargeback Fee / Pre-arb fee are row-level
+            rates (columns only); SUM metrics are on cost = fee × count.
+          - >
+            Chargeback Fee includes paypal→20 (catalog formula); Card Scheme
+            Fee has no paypal branch (matches formula).
+          - >
+            Pre-arb cost ISNULL guards are no-ops once fee CASE defaults to 0
+            and pre_arb_cnt defaults to 0.
+    semantic_model:
+      enabled: true
+      name: agg_daily_cb_representment_risk_datamart_agg_daily_cb_representment_risk_datamart_ce6b4f61_c41b_c9
+    agg_time_dimension: cb_received_date
+
+    columns:
+      - name: cb_representment_row_id
+        description: >
+          Surrogate primary key from the Hive wrapper (all 15 grouping
+          dimension columns, NULL-safe concat).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: cb_representment_row
+          description: >
+            One pre-aggregated chargeback representment row in this Tableau view.
+
+      - name: cb_received_date
+        description: >
+          Calendar date when the chargeback was first opened (or first
+          updated if open date is missing). Primary reporting time axis.
+        granularity: day
+        dimension:
+          type: time
+          label: Cb Received Date
+
+      - name: payment_type_name
+        description: Payment / PSP type name from ranked dispute row.
+        dimension:
+          type: categorical
+          label: Payment Type Name
+
+      - name: dispute_type_name
+        description: Ranked dispute type (CHARGEBACK or PREARB).
+        dimension:
+          type: categorical
+          label: Dispute Type Name
+
+      - name: primeiropay_cb
+        description: >
+          PrimeiroPay merchant-account flag (0=not WishBR/WishMX, 1=WishBR
+          or WishMX). Catalog listed as measure; grain dimension here.
+        dimension:
+          type: categorical
+          label: Primeiropay Cb
+
+      - name: primeiropay_cb_name
+        description: Human-readable PrimeiroPay merchant-account flag.
+        dimension:
+          type: categorical
+          label: Primeiropay Cb Name
+
+      - name: merchant_account_display
+        description: Merchant account / MID display label.
+        dimension:
+          type: categorical
+          label: Merchant Account Display
+
+      - name: transaction_approval_source
+        description: >
+          Risk-vendor approval attribution (Forter, Riskified, Signifyd,
+          RSO, or none).
+        dimension:
+          type: categorical
+          label: Transaction Approval Source
+
+      - name: reason
+        description: Chargeback reason text from chargeback detail.
+        dimension:
+          type: categorical
+          label: Reason
+
+      - name: reason_code
+        description: Chargeback reason code from chargeback detail.
+        dimension:
+          type: categorical
+          label: Reason Code
+
+      - name: cb_type
+        description: Fraud vs Non-Fraud bucket for the ranked dispute.
+        dimension:
+          type: categorical
+          label: Cb Type
+
+      - name: shipping_country
+        description: Shipping destination country.
+        dimension:
+          type: categorical
+          label: Shipping Country
+
+      - name: card_type_translated
+        description: Card brand translated from card_type enum.
+        dimension:
+          type: categorical
+          label: Card Type Translated
+
+      - name: client_type_translated
+        description: Client / device platform translated from client enum.
+        dimension:
+          type: categorical
+          label: Client Type Translated
+
+      - name: price_bucket
+        description: Dispute amount bucket on rounded paid_total.
+        dimension:
+          type: categorical
+          label: Price Bucket
+
+      - name: issuer
+        description: Card issuer bucket (allow-list, unkown, or other).
+        dimension:
+          type: categorical
+          label: Issuer
+
+      - name: refund
+        description: >
+          Refund signal flag (0/1). Catalog listed as measure; grain
+          dimension here.
+        dimension:
+          type: categorical
+          label: Refund
+
+      - name: refund_name
+        description: Human-readable refund signal.
+        dimension:
+          type: categorical
+          label: Refund Name
+
+      - name: received_cb_num
+        description: Distinct received chargeback/pre-arb transaction count.
+      - name: contested_cb_cnt
+        description: Distinct contested (represented) transaction count.
+      - name: contested_won_cnt
+        description: Distinct contested transactions won.
+      - name: cb_gmv
+        description: Sum of ranked dispute paid_total (dispute-side GMV).
+      - name: cb_amount_usd
+        description: Sum of disputed amounts converted to USD.
+      - name: contested_cb_gmv
+        description: Sum of dispute paid_total for contested transactions.
+      - name: contested_cb_amount_usd
+        description: Sum of USD dispute amounts for contested transactions.
+      - name: total_won_amount
+        description: Sum of dispute paid_total for contested and won transactions.
+      - name: total_won_amount_usd
+        description: Sum of won_amount_usd for contested and won transactions.
+      - name: total_won_amount_usd_all
+        description: Sum of won_amount_usd for all won transactions.
+      - name: lost_contested_cb_cnt
+        description: Distinct contested transactions that lost.
+      - name: total_lost_cb_all
+        description: Distinct lost transactions including uncontested losses.
+      - name: total_lost_amt_contested
+        description: Sum of dispute paid_total for contested losses.
+      - name: total_lost_amount_contested_usd
+        description: Sum of USD dispute amounts for contested losses.
+      - name: total_lost_amt_all
+        description: Sum of dispute paid_total for all losses.
+      - name: total_lost_amt_all_usd
+        description: Sum of USD dispute amounts for all losses.
+      - name: card_scheme_fee
+        description: >
+          Per-CB card scheme fee from merchant_account_display (BT→1,
+          adyen→10, else 0). Row-level rate; not summed.
+      - name: chargeback_fee
+        description: >
+          Per-CB chargeback fee (BT US→5, BT→10, adyen→10, stripe→15,
+          paypal→20, else 0). Row-level rate; not summed.
+      - name: pre_arb_fee
+        description: >
+          Per-pre-arb fee (BT US→5, BT→10, else 0). Row-level rate; not summed.
+      - name: pre_arb_cnt
+        description: >
+          received_cb_num when dispute_type_name contains PREARB, else 0.
+      - name: card_scheme_cost
+        description: card_scheme_fee * received_cb_num at row grain.
+      - name: chargeback_cost
+        description: chargeback_fee * received_cb_num at row grain.
+      - name: pre_arb_cost
+        description: pre_arb_fee * pre_arb_cnt at row grain.
+      - name: fixed_cost
+        description: >
+          chargeback_cost + pre_arb_cost + card_scheme_cost at row grain.
+      - name: fixed_cost_for_chargeback_contested
+        description: >
+          (chargeback_fee * contested_cb_cnt) + pre_arb_cost
+          + (card_scheme_fee * contested_cb_cnt) at row grain.
+
+    metrics:
+      - name: received_cb_num
+        type: simple
+        label: Received Cb Num
+        description: >
+          Sum of pre-aggregated distinct received chargeback/pre-arb
+          transaction counts.
+        agg: sum
+        expr: received_cb_num
+        fill_nulls_with: 0
+
+      - name: contested_cb_cnt
+        type: simple
+        label: Contested Cb Cnt
+        description: Sum of distinct contested (represented) transaction counts.
+        agg: sum
+        expr: contested_cb_cnt
+        fill_nulls_with: 0
+
+      - name: contested_won_cnt
+        type: simple
+        label: Contested Won Cnt
+        description: Sum of distinct contested transactions won.
+        agg: sum
+        expr: contested_won_cnt
+        fill_nulls_with: 0
+
+      - name: cb_gmv
+        type: simple
+        label: Cb Gmv
+        description: Sum of dispute paid_total (dispute-side GMV).
+        agg: sum
+        expr: cb_gmv
+        fill_nulls_with: 0
+
+      - name: cb_amount_usd
+        type: simple
+        label: Cb Amount Usd
+        description: Sum of disputed amounts converted to USD.
+        agg: sum
+        expr: cb_amount_usd
+        fill_nulls_with: 0
+
+      - name: contested_cb_gmv
+        type: simple
+        label: Contested Cb Gmv
+        description: Sum of dispute paid_total for contested transactions.
+        agg: sum
+        expr: contested_cb_gmv
+        fill_nulls_with: 0
+
+      - name: contested_cb_amount_usd
+        type: simple
+        label: Contested Cb Amount Usd
+        description: Sum of USD dispute amounts for contested transactions.
+        agg: sum
+        expr: contested_cb_amount_usd
+        fill_nulls_with: 0
+
+      - name: total_won_amount
+        type: simple
+        label: Total Won Amount
+        description: Sum of dispute paid_total for contested and won transactions.
+        agg: sum
+        expr: total_won_amount
+        fill_nulls_with: 0
+
+      - name: total_won_amount_usd
+        type: simple
+        label: Total Won Amount Usd
+        description: Sum of won_amount_usd for contested and won transactions.
+        agg: sum
+        expr: total_won_amount_usd
+        fill_nulls_with: 0
+
+      - name: total_won_amount_usd_all
+        type: simple
+        label: Total Won Amount Usd All
+        description: Sum of won_amount_usd for all won transactions.
+        agg: sum
+        expr: total_won_amount_usd_all
+        fill_nulls_with: 0
+
+      - name: lost_contested_cb_cnt
+        type: simple
+        label: Lost Contested Cb Cnt
+        description: Sum of distinct contested transactions that lost.
+        agg: sum
+        expr: lost_contested_cb_cnt
+        fill_nulls_with: 0
+
+      - name: total_lost_cb_all
+        type: simple
+        label: Total Lost Cb All
+        description: Sum of distinct lost transactions including uncontested losses.
+        agg: sum
+        expr: total_lost_cb_all
+        fill_nulls_with: 0
+
+      - name: total_lost_amt_contested
+        type: simple
+        label: Total Lost Amt Contested
+        description: Sum of dispute paid_total for contested losses.
+        agg: sum
+        expr: total_lost_amt_contested
+        fill_nulls_with: 0
+
+      - name: total_lost_amount_contested_usd
+        type: simple
+        label: Total Lost Amount Contested Usd
+        description: Sum of USD dispute amounts for contested losses.
+        agg: sum
+        expr: total_lost_amount_contested_usd
+        fill_nulls_with: 0
+
+      - name: total_lost_amt_all
+        type: simple
+        label: Total Lost Amt All
+        description: Sum of dispute paid_total for all losses.
+        agg: sum
+        expr: total_lost_amt_all
+        fill_nulls_with: 0
+
+      - name: total_lost_amt_all_usd
+        type: simple
+        label: Total Lost Amt All Usd
+        description: Sum of USD dispute amounts for all losses.
+        agg: sum
+        expr: total_lost_amt_all_usd
+        fill_nulls_with: 0
+
+      - name: pre_arb_cnt
+        type: simple
+        label: Pre-arb cnt
+        description: >
+          Sum of received_cb_num when dispute_type_name contains PREARB,
+          else 0.
+        agg: sum
+        expr: pre_arb_cnt
+        fill_nulls_with: 0
+
+      - name: card_scheme_cost
+        type: simple
+        label: Card Scheme Cost
+        description: >
+          Sum of card_scheme_fee * received_cb_num. Tableau Card Scheme Cost.
+        agg: sum
+        expr: card_scheme_cost
+        fill_nulls_with: 0
+
+      - name: chargeback_cost
+        type: simple
+        label: Chargeback Cost
+        description: >
+          Sum of chargeback_fee * received_cb_num. Tableau Chargeback Cost.
+        agg: sum
+        expr: chargeback_cost
+        fill_nulls_with: 0
+
+      - name: pre_arb_cost
+        type: simple
+        label: Pre-arb cost
+        description: Sum of pre_arb_fee * pre_arb_cnt. Tableau Pre-arb cost.
+        agg: sum
+        expr: pre_arb_cost
+        fill_nulls_with: 0
+
+      - name: fixed_cost
+        type: simple
+        label: Fixed Cost
+        description: >
+          Sum of chargeback_cost + pre_arb_cost + card_scheme_cost.
+        agg: sum
+        expr: fixed_cost
+        fill_nulls_with: 0
+
+      - name: fixed_cost_for_chargeback_contested
+        type: simple
+        label: Fixed Cost for Chargeback Contested
+        description: >
+          Sum of (chargeback_fee * contested_cb_cnt) + pre_arb_cost
+          + (card_scheme_fee * contested_cb_cnt).
+        agg: sum
+        expr: fixed_cost_for_chargeback_contested
+        fill_nulls_with: 0
+
+      - name: contest_rate
+        type: ratio
+        label: "(#) Contest Rate"
+        description: >
+          sum(contested_cb_cnt) / sum(received_cb_num).
+        numerator: contested_cb_cnt
+        denominator: received_cb_num
+
+      - name: loss_rate
+        type: ratio
+        label: "(#) Loss rate"
+        description: >
+          sum(lost_contested_cb_cnt) / sum(contested_cb_cnt).
+        numerator: lost_contested_cb_cnt
+        denominator: contested_cb_cnt
+
+      - name: win_rate
+        type: ratio
+        label: "(#) Win Rate"
+        description: >
+          sum(contested_won_cnt) / sum(contested_cb_cnt).
+        numerator: contested_won_cnt
+        denominator: contested_cb_cnt
+
+      - name: contest_rate_usd
+        type: ratio
+        label: "($) Contest Rate"
+        description: >
+          sum(contested_cb_amount_usd) / sum(cb_amount_usd).
+        numerator: contested_cb_amount_usd
+        denominator: cb_amount_usd
+
+      - name: net_recovered_revenue
+        type: derived
+        label: "Net Recovered Revenue ($ won - $fixed cost)"
+        description: >
+          sum(total_won_amount_usd) - sum(fixed_cost). Tableau Net Recovered
+          Revenue ($ won - $fixed cost).
+        expr: total_won_amount_usd - fixed_cost
+        input_metrics:
+          - name: total_won_amount_usd
+          - name: fixed_cost
+
+      - name: net_recovered_revenue_contested
+        type: derived
+        label: "Net Recovered Revenue (contested cbs)"
+        description: >
+          sum(total_won_amount_usd) - sum(fixed_cost_for_chargeback_contested).
+          Implemented from Tableau formula (bound_formula looked corrupted).
+        expr: total_won_amount_usd - fixed_cost_for_chargeback_contested
+        input_metrics:
+          - name: total_won_amount_usd
+          - name: fixed_cost_for_chargeback_contested

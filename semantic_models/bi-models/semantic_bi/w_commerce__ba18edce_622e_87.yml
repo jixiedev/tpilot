@@ -1,0 +1,525 @@
+version: 2
+
+models:
+  - name: w_commerce__ba18edce_622e_87
+    description: >
+      Tableau Custom SQL datasource for Growth DS / Category Management: W
+      Commerce weekly category commerce view joining GMV, refunds, merchant
+      GMV, commission revenue, chargebacks, engagement, NPS, and rating
+      siblings. Grain is one row per week × merchant geo × buyer geo ×
+      category × l1_name × l2_name × leaf_name. Measures are pre-aggregated
+      at that grain (comrev is also FRS-grained upstream; FOJ omits is_frs
+      matching Tableau).
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: Category Management
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,0bdb8547-7958-fb12-919b-002c6a8b8a61,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/category_management/w_commerce__ba18edce_622e_87.json
+          physical_tables:
+            - bi.weekly_category_cb
+            - bi.weekly_category_comrev
+            - bi.weekly_category_engagement
+            - bi.weekly_category_gmv
+            - bi.weekly_category_merchant
+            - bi.weekly_category_nps
+            - bi.weekly_category_rating
+            - bi.weekly_category_refunds
+          hive_models:
+            - weekly_category_cb
+            - weekly_category_comrev
+            - weekly_category_engagement
+            - weekly_category_gmv
+            - weekly_category_merchant
+            - weekly_category_nps
+            - weekly_category_rating
+            - weekly_category_refunds
+        timezone: America/Los_Angeles
+        usage: >
+          Query-time group-by: week_start (metric_time), merchant_region,
+          merchant_country, buyer_region, buyer_country, category, l1_name,
+          l2_name, leaf_name. Tableau parameter [Group By (Weekly)] switches
+          Group among NULL / category / l1_name / l2_name / buyer_region /
+          merchant_region — apply at query time, not materialized.
+          Apply extract window at query time: date(week_start) >=
+          date_trunc('week', current_date - interval '240' day).
+          Calculation1 (prior-week flag), Calculation2–4 / GMV WoW (LOOKUP
+          table calcs), and Last() are Tableau table calcs — compute
+          client-side. Conversion Rate uses formula CTR × A2C Rate ×
+          Checkout Rate (= unique_orders / impressions); catalog
+          bound_formula looked corrupted. Pre-aggregated counts (buyers,
+          pids_sold, unique_orders, etc.) over-count when summed across
+          coarser dims. nps / rating are unweighted averages of grain means.
+        query_time_filters:
+          - "date(week_start) >= date_trunc('week', current_date - interval '240' day) (Tableau extract window; omitted from view SQL)"
+        query_time_group_by:
+          - week_start
+          - merchant_region
+          - merchant_country
+          - buyer_region
+          - buyer_country
+          - category
+          - l1_name
+          - l2_name
+          - leaf_name
+        query_time_parameters:
+          - name: Group By (Weekly)
+            values: [All, Category, L1, L2, Buyer Region, Merchant Region]
+            affects:
+              - Group (query-time dimension: NULL / category / l1_name / l2_name / buyer_region / merchant_region)
+            note: >
+              Not materialized. Pick the corresponding dimension (or omit for
+              All) at query time instead of the Tableau parameter switch.
+        parity_notes:
+          - "Omitted date(week) >= date_trunc('week', current_date - interval '240' day) extract lookback as query-time filter."
+          - "Preserved WHERE category is not null (drops FOJ orphans with null category)."
+          - "COALESCE replaces view.sql CASE WHEN null-pick for FOJ keys (equivalent)."
+          - "week renamed to week_start (cast to date); MetricFlow reserves week. Label remains week; granularity week."
+          - "num_unique_orders → unique_orders; merchant_eat_cost_in_usd → merchant_eat_cost; merchant_tax_paid_usd → merchant_tax_paid; merchant_tax_merch_eat_usd → merchant_tax_merch_eat (Tableau aliases)."
+          - "weekly_category_comrev grain includes is_frs; Tableau FOJ omits is_frs — FRS siblings can fan out measures (same as view.sql)."
+          - "Activity clocks differ across GMV (payment), refunds, merchant, comrev (order-approved), cb, engagement, NPS, rating; view joins on shared week label only."
+          - "Weekly Category field has null role/bound_formula — skipped."
+          - "Group is Tableau parameter switch — query-time only, not materialized."
+          - "Calculation1 (is prior week), Calculation2–4 / GMV WoW (LOOKUP), Last() are Tableau table calcs — not MetricFlow metrics."
+          - "(copy) measure aliases share a single metric each."
+          - "Conversion Rate uses formula CTR × A2C × Checkout (= unique_orders / impressions); bound_formula 'clicks * clicks * a2c' ignored as corrupted."
+          - "Take Rate numerator = sum of coalesced commission components; denom = sum(net_gmv) excluding zeros."
+    semantic_model:
+      enabled: true
+      name: w_commerce_ba18edce_622e_87
+    agg_time_dimension: week_start
+
+    columns:
+      - name: w_commerce_row_id
+        description: >
+          Surrogate primary key:
+          week|merchant_region|merchant_country|buyer_region|buyer_country|category|l1_name|l2_name|leaf_name.
+          Note: comrev FRS fan-out can produce duplicate keys when is_frs
+          siblings match the same nine FOJ keys.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: w_commerce_row
+          description: >
+            One W Commerce FOJ row at week × merchant/buyer geo × leaf
+            category grain (may duplicate under comrev is_frs fan-out).
+
+      - name: week_start
+        description: >
+          Reporting week-start Monday (source week cast to date). Default
+          metric time. True grain is week (sibling producers use different
+          activity clocks joined on shared week label).
+        granularity: week
+        dimension:
+          type: time
+          label: week
+
+      - name: merchant_region
+        description: Merchant marketing region code (APAC, LATAM, MEA, NWE, SEE, USCAN).
+        dimension:
+          type: categorical
+          label: merchant_region
+
+      - name: merchant_country
+        description: Merchant country display name.
+        dimension:
+          type: categorical
+          label: merchant_country
+
+      - name: buyer_region
+        description: Buyer marketing region code.
+        dimension:
+          type: categorical
+          label: buyer_region
+
+      - name: buyer_country
+        description: Buyer country display name.
+        dimension:
+          type: categorical
+          label: buyer_country
+
+      - name: category
+        description: BI macro category (Fashion, Home, Hobbies, Electronics, Beauty & Health).
+        dimension:
+          type: categorical
+          label: Category
+
+      - name: l1_name
+        description: Taxonomy L1 display name.
+        dimension:
+          type: categorical
+          label: L1
+
+      - name: l2_name
+        description: Taxonomy L2 display name.
+        dimension:
+          type: categorical
+          label: L2
+
+      - name: leaf_name
+        description: Taxonomy leaf display name.
+        dimension:
+          type: categorical
+          label: Leaf
+
+      - name: gmv
+        description: Pre-aggregated buyer GMV at row grain (payment week).
+
+      - name: quantity
+        description: Pre-aggregated units sold at row grain.
+
+      - name: unique_orders
+        description: Pre-aggregated unique order count (num_unique_orders aliased).
+
+      - name: pids_sold
+        description: Pre-aggregated distinct products sold at row grain.
+
+      - name: num_txns
+        description: Pre-aggregated transaction count at row grain.
+
+      - name: num_buyers
+        description: Pre-aggregated buyer count at row grain (not additive across leaves).
+
+      - name: refunded_amount
+        description: Pre-aggregated refunded GMV at row grain.
+
+      - name: merchant_gmv
+        description: Pre-aggregated merchant-side GMV at row grain.
+
+      - name: net_gmv
+        description: Finance net GMV from commission-revenue sibling (may fan out on is_frs).
+
+      - name: paid_merchant_usd
+        description: Amount paid to merchants in USD (comrev sibling).
+
+      - name: merchant_eat_cost
+        description: Merchant eat cost in USD (merchant_eat_cost_in_usd aliased).
+
+      - name: tax_cost
+        description: Tax cost from comrev sibling.
+
+      - name: merchant_tax_paid
+        description: Merchant tax paid USD (merchant_tax_paid_usd aliased).
+
+      - name: merchant_tax_merch_eat
+        description: Merchant-tax merchant-eat USD (merchant_tax_merch_eat_usd aliased).
+
+      - name: cb_gmv
+        description: Chargeback GMV at row grain.
+
+      - name: pid_w_impressions
+        description: Distinct PIDs with impressions at row grain.
+
+      - name: a2c
+        description: Add-to-cart count at row grain.
+
+      - name: impressions
+        description: Impression count at row grain.
+
+      - name: clicks
+        description: Click count at row grain.
+
+      - name: nps
+        description: >
+          Mean Wish Experience Survey recommend score (0–10) at row grain.
+          Unweighted average of averages when rolled up.
+
+      - name: rating
+        description: >
+          Mean product star rating at row grain. Unweighted average of
+          averages when rolled up.
+
+    metrics:
+      - name: a2c
+        type: simple
+        label: A2C
+        description: Sum of add-to-cart at row grain. Tableau A2C / A2C (copy).
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: a2c_rate
+        type: ratio
+        label: A2C Rate
+        description: sum(a2c) / sum(clicks).
+        numerator: a2c
+        denominator: clicks
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: sum(gmv) / sum(quantity). Tableau AIV / AIV (copy).
+        numerator: gmv
+        denominator: quantity
+
+      - name: aov
+        type: ratio
+        label: AOV
+        description: sum(gmv) / sum(unique_orders). Tableau AOV / AOV (copy).
+        numerator: gmv
+        denominator: unique_orders
+
+      - name: atv
+        type: ratio
+        label: ATV
+        description: sum(gmv) / sum(num_txns). Tableau ATV / ATV (copy).
+        numerator: gmv
+        denominator: num_txns
+
+      - name: num_buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of pre-aggregated buyers at row grain. Overcounts when rolled
+          up across leaves/geo.
+        agg: sum
+        expr: num_buyers
+        fill_nulls_with: 0
+
+      - name: cb_gmv
+        type: simple
+        label: Chargebacks
+        description: Sum of chargeback GMV. Tableau Chargebacks / Chargebacks (copy).
+        agg: sum
+        expr: cb_gmv
+        fill_nulls_with: 0
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: sum(unique_orders) / sum(a2c).
+        numerator: unique_orders
+        denominator: a2c
+
+      - name: click_through_rate
+        type: ratio
+        label: Click Through Rate
+        description: sum(clicks) / sum(impressions).
+        numerator: clicks
+        denominator: impressions
+
+      - name: clicks
+        type: simple
+        label: Clicks
+        description: Sum of clicks. Tableau Clicks / Clicks (copy).
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: commission_revenue
+        type: simple
+        label: Commission Revenue
+        description: >
+          Sum of row-level commission =
+          net_gmv - paid_merchant_usd - merchant_eat_cost - tax_cost -
+          merchant_tax_paid - merchant_tax_merch_eat. Tableau Commission
+          Revenue / Commission Revenue (copy). Null components treated as
+          null (row expr); Take Rate uses coalesced components separately.
+        agg: sum
+        expr: >
+          net_gmv - paid_merchant_usd - merchant_eat_cost - tax_cost
+          - merchant_tax_paid - merchant_tax_merch_eat
+
+      - name: conversion_rate
+        type: derived
+        label: Conversion Rate
+        description: >
+          Tableau formula Click Through Rate × A2C Rate × Checkout Rate,
+          which equals sum(unique_orders) / sum(impressions). Catalog
+          bound_formula was not used (looked corrupted vs formula).
+          Tableau Conversion Rate / Conversion Rate (copy).
+        expr: "unique_orders / nullif(impressions, 0)"
+        input_metrics:
+          - name: unique_orders
+          - name: impressions
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of buyer GMV. Tableau GMV / GMV (copy).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: impression_conversion_rate
+        type: ratio
+        label: Impression Conversion Rate
+        description: sum(num_buyers) / sum(impressions).
+        numerator: num_buyers
+        denominator: impressions
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: Sum of impressions. Tableau Impressions / Impressions (copy).
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: merchant_gmv
+        type: simple
+        label: Merchant GMV
+        description: Sum of merchant-side GMV at row grain.
+        agg: sum
+        expr: merchant_gmv
+        fill_nulls_with: 0
+
+      - name: unique_orders
+        type: simple
+        label: Orders
+        description: Sum of unique order counts at row grain.
+        agg: sum
+        expr: unique_orders
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: Quantity
+        description: Sum of units sold at row grain.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: refund_rate
+        type: ratio
+        label: Refund Rate
+        description: sum(refunded_amount) / sum(gmv).
+        numerator: refunded_amount
+        denominator: gmv
+
+      - name: commission_revenue_coalesced
+        type: simple
+        label: Commission Revenue (coalesced)
+        description: >
+          Take Rate numerator components with null→0 at row level before sum.
+          Internal helper for take_rate; prefer commission_revenue for the
+          Tableau Commission Revenue field.
+        agg: sum
+        expr: >
+          coalesce(net_gmv, 0) - coalesce(paid_merchant_usd, 0)
+          - coalesce(merchant_eat_cost, 0) - coalesce(tax_cost, 0)
+          - coalesce(merchant_tax_paid, 0) - coalesce(merchant_tax_merch_eat, 0)
+
+      - name: net_gmv_nonzero
+        type: simple
+        label: Net GMV (nonzero)
+        description: >
+          Take Rate denominator — sum(net_gmv) excluding zeros
+          (case when net_gmv = 0 then null else net_gmv end).
+        agg: sum
+        expr: "case when net_gmv = 0 then null else net_gmv end"
+
+      - name: take_rate
+        type: ratio
+        label: Take Rate
+        description: >
+          Coalesced commission components / nonzero net_gmv. Tableau Take
+          Rate / Take Rate (copy).
+        numerator: commission_revenue_coalesced
+        denominator: net_gmv_nonzero
+
+      - name: merchant_eat_cost
+        type: simple
+        label: merchant_eat_cost
+        description: Sum of merchant eat cost USD at row grain.
+        agg: sum
+        expr: merchant_eat_cost
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat
+        type: simple
+        label: merchant_tax_merch_eat
+        description: Sum of merchant-tax merchant-eat USD at row grain.
+        agg: sum
+        expr: merchant_tax_merch_eat
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid
+        type: simple
+        label: merchant_tax_paid
+        description: Sum of merchant tax paid USD at row grain.
+        agg: sum
+        expr: merchant_tax_paid
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: net_gmv
+        description: Sum of finance net GMV at row grain.
+        agg: sum
+        expr: net_gmv
+        fill_nulls_with: 0
+
+      - name: nps
+        type: simple
+        label: nps
+        description: >
+          Average of grain-level mean recommend scores (0–10). Unweighted
+          average of averages when rolled up.
+        agg: average
+        expr: nps
+
+      - name: num_txns
+        type: simple
+        label: num_txns
+        description: Sum of transaction counts at row grain.
+        agg: sum
+        expr: num_txns
+        fill_nulls_with: 0
+
+      - name: paid_merchant_usd
+        type: simple
+        label: paid_merchant_usd
+        description: Sum of merchant payout USD at row grain.
+        agg: sum
+        expr: paid_merchant_usd
+        fill_nulls_with: 0
+
+      - name: pid_w_impressions
+        type: simple
+        label: pid_w_impressions
+        description: >
+          Sum of PIDs with impressions. Tableau pid_w_impressions /
+          pid_w_impressions (copy). Overcounts across coarser dims.
+        agg: sum
+        expr: pid_w_impressions
+        fill_nulls_with: 0
+
+      - name: pids_sold
+        type: simple
+        label: pids_sold
+        description: >
+          Sum of PIDs sold. Tableau pids_sold / pids_sold (copy). Overcounts
+          across coarser dims.
+        agg: sum
+        expr: pids_sold
+        fill_nulls_with: 0
+
+      - name: rating
+        type: simple
+        label: rating
+        description: >
+          Average of grain-level mean star ratings. Unweighted average of
+          averages when rolled up.
+        agg: average
+        expr: rating
+
+      - name: refunded_amount
+        type: simple
+        label: refunded_amount
+        description: >
+          Sum of refunded GMV. Tableau refunded_amount / refund_gmv (copy).
+        agg: sum
+        expr: refunded_amount
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: tax_cost
+        description: Sum of tax cost at row grain.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0

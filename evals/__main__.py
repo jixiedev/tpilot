@@ -42,6 +42,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="shortcut for --run-context rag_collection=NAME (model_selection)")
     parser.add_argument("--out", type=Path, default=None,
                         help="write every run and the per-variant summary to this JSON file")
+    parser.add_argument("--concurrency", "-j", type=int, default=1,
+                        help="run this many turns at once, each on its own agent (default 1)")
+    parser.add_argument("--resume", action="store_true",
+                        help="with --out: keep the finished runs in <out>.partial.jsonl and run only the rest "
+                             "(runs that errored or were cancelled are run again)")
     parser.add_argument("--fail-under", type=float, default=None,
                         help="exit with code 1 when the average score is below this threshold")
     parser.add_argument("--list-groups", action="store_true",
@@ -106,6 +111,8 @@ async def run_eval(
     out: Path | None = None,
     models: list[str] | None = None,
     user_id: str | None = None,
+    concurrency: int = 1,
+    resume: bool = False,
 ) -> tuple[float, list]:
     from evals.case import load_cases
     from evals.report import (
@@ -124,9 +131,20 @@ async def run_eval(
         return await create_eval_agent(agent_name, model_name, run_context=context)
 
     partial = out.with_suffix(".partial.jsonl") if out is not None else None
+    if resume and partial is None:
+        raise ValueError("--resume needs --out (it reads <out>.partial.jsonl)")
+    finished: dict[tuple[str, str, str], dict] = {}
     if partial is not None:
         partial.parent.mkdir(parents=True, exist_ok=True)
-        partial.write_text("", encoding="utf-8")
+        if resume and partial.is_file():
+            for line in partial.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line) if line.strip() else None
+                if row and not row.get("error") and not row.get("cancelled"):
+                    finished[(row["case"], row.get("arm", ""), row.get("model", ""))] = row
+            print(f"Resuming: {len(finished)} finished run(s) kept from {partial}", flush=True)
+        # Start the file again with only the kept runs; new runs are appended.
+        partial.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in finished.values()),
+                           encoding="utf-8")
 
     def on_result(run) -> None:
         print(format_run(run), flush=True)
@@ -143,6 +161,8 @@ async def run_eval(
         on_result=on_result,
         models=models,
         user_id=user_id or EVAL_USER_ID,
+        concurrency=concurrency,
+        finished=finished,
     )
     for aggregate in aggregates:
         if len(aggregate.runs) > 1:
@@ -195,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
                 out=args.out,
                 models=args.models,
                 user_id=args.user_id,
+                concurrency=args.concurrency,
+                resume=args.resume,
             )
         )
     except (FileNotFoundError, ValueError, TypeError) as exc:

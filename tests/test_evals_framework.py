@@ -218,6 +218,41 @@ async def test_runner_runs_each_variant_with_its_own_agent(tmp_path: Path) -> No
     assert {a.variant for a in only} == {"v2"}
 
 
+async def test_batch_run_context_is_under_cli_and_variants(tmp_path: Path) -> None:
+    _write(tmp_path, "x", "b", {"models": ["m"],
+                                "run": {"run_context": {"metric_catalog": "hive", "k": 1},
+                                        "variants": {"v": {"k": 3}}},
+                                "cases": [{"name": "a", "query": "q", "expected_tools": []}]})
+    contexts: list[dict] = []
+
+    async def factory(model_name: str, context: dict):
+        contexts.append(context)
+        return _FakeAgent("ok")
+
+    cases = load_cases("x", cases_dir=tmp_path)
+    assert cases[0].run.run_context == {"metric_catalog": "hive", "k": 1}
+    await run_cases(cases, factory, run_context={"metric_catalog": "mixed", "k": 2})
+    assert contexts == [{"metric_catalog": "mixed", "k": 3}]
+    _write(tmp_path, "x", "bad", {"models": ["m"], "run": {"run_contxt": {}},
+                                  "cases": [{"name": "a", "query": "q", "expected_tools": []}]})
+    with pytest.raises(ValueError, match="unknown 'run' key"):
+        load_cases("x", ["bad"], cases_dir=tmp_path)
+
+
+def test_answer_any_of_accepts_one_alternative(tmp_path: Path) -> None:
+    from evals.answer_match import values_equal
+
+    expected = {"any_of": [["semantic_bi.m.x"], ["wish.a", "wish.b"]]}
+    assert values_equal(["semantic_bi.m.x"], expected)
+    assert values_equal(["wish.b", "wish.a", "wish.c"], expected)
+    assert not values_equal(["wish.a"], expected)
+    assert not values_equal([], expected)
+    _write(tmp_path, "x", "b", {"models": ["m"], "cases": [
+        {"name": "a", "query": "q", "answer": {"models_selected": {"one_of": ["x"]}}}]})
+    with pytest.raises(ValueError, match="any_of"):
+        load_cases("x", cases_dir=tmp_path)
+
+
 def test_empty_aggregate_average_is_zero() -> None:
     assert CaseAggregate(case=_case(expected_tools=[]), variant="").average == 0.0
 
@@ -354,3 +389,144 @@ def test_shipped_golden_batches_forbid_the_gate() -> None:
         assert not {"request_sql_approval", "run_sql"} & set(case.expect["allowed_tools"]), case.id
         assert '"models_selected"' in case.query and '"proposed_sql"' in case.query, case.id
         assert case.run.gate_reply == "stop", case.id
+
+
+def test_sql_tables_scores_the_closest_accepted_table_set(tmp_path: Path) -> None:
+    case = _case(
+        answer={"models_selected": {"any_of": [["wish.fact_trans_detail.gmv"], ["core_data.fct_transaction_variations.gmv"]]}},
+        expected_sql_tables={"any_of": [["wish.fact_trans_detail"], ["core_data.fct_transaction_variations"]]},
+    )
+    other = ('{"models_selected": ["core_data.fct_transaction_variations.gmv"], '
+             '"proposed_sql": ["SELECT 1 FROM core_data.fct_transaction_variations"]}')
+    assert score_run(case, _record(reply=other)).scores == {"answer": 1.0, "sql_tables": 1.0}
+    neither = '{"models_selected": ["wish.other.gmv"], "proposed_sql": ["SELECT 1 FROM wish.other"]}'
+    assert score_run(case, _record(reply=neither)).scores == {"answer": 0.0, "sql_tables": 0.0}
+    _write(tmp_path, "x", "b", {"models": ["m"], "cases": [
+        {"name": "a", "query": "q", "expected_sql_tables": {"any_of": "wish.t"}}]})
+    with pytest.raises(ValueError, match="expected_sql_tables"):
+        load_cases("x", cases_dir=tmp_path)
+
+
+def _result(columns, *rows):
+    return {"columns": list(columns), "rows": [dict(zip(columns, row)) for row in rows]}
+
+
+def test_sql_result_compares_numbers_with_the_reference(monkeypatch) -> None:
+    from evals import checks
+
+    reference = _result(("dt", "gmv"), ("2026-11-01", 100.0), ("2026-11-02", 200.0))
+    replies = {
+        # Same numbers under other column names, plus an extra column: a match.
+        "SELECT good": _result(("day", "orders", "gmv_total"), ("2026-11-01", 7, 100.2), ("2026-11-02", 9, 200)),
+        # One day off by 10%.
+        "SELECT half": _result(("day", "gmv"), ("2026-11-01", 100.0), ("2026-11-02", 220.0)),
+        # A single total instead of days: the window totals are compared.
+        "SELECT total": _result(("gmv",), (300.0,)),
+    }
+    ran: list[str] = []
+
+    def fake_run(sql: str):
+        ran.append(sql)
+        if sql == "REF":
+            return reference
+        if sql in replies:
+            return replies[sql]
+        raise RuntimeError("TrinoUserError: COLUMN_NOT_FOUND")
+
+    monkeypatch.setattr(checks, "run_select", fake_run)
+    case = EvalCase(agent="a", batch="b", name="c", query="q", models=["m"],
+                    expect={"expect_sql_result": True}, reference_sql="REF")
+
+    def score(sql: str):
+        reply = json.dumps({"models_selected": [], "proposed_sql": [sql]})
+        return score_run(case, _record(reply=reply)).scores["sql_result"]
+
+    assert score("SELECT good") == 1.0
+    assert score("SELECT half") == 0.5
+    assert score("SELECT total") == 1.0
+    assert score("SELECT broken") == 0.0
+    off = EvalCase(agent="a", batch="b", name="c", query="q", models=["m"],
+                   expect={"expect_sql_result": False}, reference_sql="REF")
+    assert "sql_result" not in score_run(off, _record(reply='{"proposed_sql": ["SELECT good"]}')).scores
+
+
+def test_sql_result_is_not_scored_when_the_reference_cannot_run(monkeypatch) -> None:
+    from evals import checks
+
+    def fake_run(sql: str):
+        if sql == "REF":
+            raise RuntimeError("timeout")
+        return _result(("gmv",), (1.0,))
+
+    monkeypatch.setattr(checks, "run_select", fake_run)
+    case = EvalCase(agent="a", batch="b", name="c", query="q", models=["m"],
+                    expect={"expect_sql_result": True, "max_tool_calls": 5}, reference_sql="REF")
+    run = score_run(case, _record(reply='{"proposed_sql": ["SELECT 1"]}'))
+    assert "sql_result" not in run.scores and run.scores == {"economy": 1.0}
+
+
+def test_sql_result_fills_the_window(monkeypatch) -> None:
+    from evals import checks
+
+    seen: list[str] = []
+    monkeypatch.setattr("tahoepilot.tools.data.trino._execute_query", lambda sql, limit: seen.append(sql) or {})
+    monkeypatch.setenv("EVAL_SQL_RESULT_WINDOW", "2026-10-01,2026-10-07")
+    checks.run_select("SELECT 1 FROM t WHERE dt BETWEEN '${start_dt}' AND '${end_dt}';")
+    assert seen == ["SELECT 1 FROM t WHERE dt BETWEEN '2026-10-01' AND '2026-10-07'"]
+
+
+async def test_runner_runs_cases_concurrently_in_case_order(tmp_path: Path) -> None:
+    import asyncio
+
+    _write(tmp_path, "x", "b", {"models": ["m"], "cases": [
+        {"name": f"c{i}", "query": f"q{i}", "answer": {"n": str(i)}} for i in range(6)
+    ]})
+    live = {"now": 0, "peak": 0}
+    agents: list[object] = []
+
+    class SlowAgent(_FakeAgent):
+        async def run(self, query, *, session, user_id, print_output):
+            live["now"] += 1
+            live["peak"] = max(live["peak"], live["now"])
+            await asyncio.sleep(0.05 if query.endswith(("0", "3")) else 0.01)
+            live["now"] -= 1
+            self.reply = '{"n": "%s"}' % query[1:]
+            return await super().run(query, session=session, user_id=user_id, print_output=print_output)
+
+    async def factory(model_name: str, context: dict):
+        agent = SlowAgent("")
+        agents.append(agent)
+        return agent
+
+    done: list[str] = []
+    aggregates = await run_cases(load_cases("x", cases_dir=tmp_path), factory, concurrency=3,
+                                 on_result=lambda run: done.append(run.case.name))
+    assert [a.case.name for a in aggregates] == [f"c{i}" for i in range(6)]  # case order, not finish order
+    assert all(a.average == 1.0 for a in aggregates)  # each turn got its own agent
+    assert live["peak"] == 3 and len(agents) == 3  # three at once, agents reused
+    assert sorted(done) == [f"c{i}" for i in range(6)] and done != [f"c{i}" for i in range(6)]
+
+
+async def test_runner_resume_restores_finished_runs(tmp_path: Path) -> None:
+    from evals.report import run_to_json
+
+    _write(tmp_path, "x", "b", {"models": ["m"], "cases": [
+        {"name": "a", "query": "q", "answer": {"n": "1"}},
+        {"name": "b", "query": "q", "answer": {"n": "1"}},
+    ]})
+    cases = load_cases("x", cases_dir=tmp_path)
+    called: list[str] = []
+
+    async def factory(model_name: str, context: dict):
+        called.append(model_name)
+        return _FakeAgent('{"n": "1"}')
+
+    first = await run_cases(cases[:1], factory)
+    stored = run_to_json(first[0].runs[0])
+    stored["seconds"] = 99.0  # marks the row, to see it come back unchanged
+    resumed: list[str] = []
+    aggregates = await run_cases(cases, factory, finished={(stored["case"], "", "m"): stored},
+                                 on_result=lambda run: resumed.append(run.case.name))
+    assert resumed == ["b"]  # only the unfinished case ran
+    assert [a.average for a in aggregates] == [1.0, 1.0]
+    assert run_to_json(aggregates[0].runs[0]) == stored

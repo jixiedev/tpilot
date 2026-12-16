@@ -1,0 +1,172 @@
+version: 2
+
+models:
+  - name: monthly_retention__972fc4a5_84d3_69
+    description: >
+      Tableau Custom SQL datasource for Product Data / Revenue Summary /
+      Custom SQL Query. Monthly buyer retention from analytics.daily_rev_tahoe
+      joined to core_data.dim_region_country: cohort_month × country_name ×
+      region × lag_month × ds_month_value with pre-aggregated cohort_buyers
+      and buyers (COUNT DISTINCT user_id). MetricFlow SUM of those columns
+      matches Tableau rollups within a Months Since Cohort slice; Buyer
+      Retention is the ratio SUM(buyers) / SUM(cohort_buyers).
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: Revenue Summary
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,c09c1386-65fd-2314-9f82-254b94ded0d1,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/revenue_summary/monthly_retention__972fc4a5_84d3_69.json
+          physical_tables:
+            - analytics.daily_rev_tahoe
+            - core_data.dim_region_country
+          hive_models:
+            - daily_rev_tahoe
+            - core_data__dim_region_country
+        timezone: America/Los_Angeles
+        grain: >
+          One row per cohort_month × country_name × region × lag_month ×
+          ds_month_value after cohort retention rollup (COUNT DISTINCT
+          user_id for cohort_buyers and buyers).
+        usage: >
+          Example group-by: metric_time__month (cohort_month), country_name,
+          region, platform, ds_month_value (Months Since Cohort), lag_month.
+          Apply extract windows at query time (see query_time_filters).
+          Filter to a single ds_month_value when using buyer_retention so
+          SUM(cohort_buyers) is not inflated across lag months.
+        query_time_filters:
+          - "date_trunc('month', order_approved_day) >= date '2023-05-01' (catalog extract start; not baked)"
+          - "date_trunc('month', order_approved_day) < date_trunc('month', current_date) (exclude incomplete current month; not baked)"
+        query_time_group_by:
+          - cohort_month
+          - country_name
+          - region
+          - platform
+          - ds_month_value
+          - lag_month
+        parity_notes:
+          - "Pre-aggregated Custom SQL: additive metrics SUM view columns; retention ratio at a Months Since Cohort slice matches Tableau."
+          - "Omitted extract windows >= 2023-05-01 and < current month as query-time filters."
+          - "dim_region_country collapsed via max_by(country_name/region, dt) per country_code to avoid multi-snapshot fan-out; view.sql joined without explicit collapse (typically partition-pruned)."
+          - "Business dating via order_approved_day (LA) on Hive wrapper — equivalent to view.sql from_unixtime(order_approved_time, America/Los_Angeles)."
+          - "INNER JOIN shipping_country = country_code matches view.sql; unmatched shipping countries drop."
+          - "Self-join dedup on user_id with b.ds_month >= a.ds_month; LEFT JOIN retention onto cohort_summary; final WHERE ds_month IS NOT NULL kept."
+          - "Platform CASE preserves workbook typo Great Britian."
+          - "Unused view.sql dedup column ds_lag_month omitted (not in final SELECT / fields)."
+          - "SUM(cohort_buyers) across multiple ds_month_value values multi-counts the same cohort — filter or group carefully for buyer_retention."
+    semantic_model:
+      enabled: true
+      name: monthly_retention_972fc4a5_84d3_69
+    agg_time_dimension: cohort_month
+
+    columns:
+      - name: monthly_retention_id
+        description: >
+          Surrogate primary key cohort_month|country_name|region|lag_month|
+          ds_month_value for one view-grain retention row.
+        entity:
+          type: primary
+          name: monthly_retention
+          description: >
+            One cohort × geo × lag-month retention summary row from the
+            Revenue Summary monthly retention Custom SQL.
+
+      - name: cohort_month
+        description: >
+          Month-truncated calendar date of the buyer cohort
+          (date_trunc('month', order_approved_day)). True grain is month
+          (not day). Catalog field Cohort Month / bound_formula
+          cohort_month.
+        granularity: month
+        dimension:
+          type: time
+          label: Cohort Month
+
+      - name: country_name
+        description: >
+          Display country name from latest dim_region_country snapshot for
+          shipping_country. Platform CASE uses typo Great Britian.
+        dimension:
+          type: categorical
+          label: Buyer Country
+
+      - name: region
+        description: >
+          Marketing region code (APAC, LATAM, MEA, NWE, SEE, USCAN) from
+          latest dim_region_country snapshot.
+        dimension:
+          type: categorical
+          label: Buyer Region
+
+      - name: lag_month
+        description: >
+          Retention / activity month-truncated date (ds_month from the
+          retention self-join). True grain is month. Catalog field
+          lag_month / bound_formula lag_month.
+        granularity: month
+        dimension:
+          type: time
+          label: lag_month
+
+      - name: ds_month_value
+        description: >
+          Integer months between cohort_month and lag_month
+          (date_diff('month', …)). Catalog field Months Since Cohort /
+          bound_formula ds_month_value.
+        dimension:
+          type: categorical
+          label: Months Since Cohort
+
+      - name: platform
+        description: >
+          Workbook platform bucket from country_name: Wish-O, Wish+,
+          ROW 9, or Other.
+        dimension:
+          type: categorical
+          label: Platform
+
+      - name: cohort_buyers
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id) in the cohort_month ×
+          country_name × region. Repeated on every lag_month row for that
+          cohort so Tableau SUM(cohort_buyers) at a single Months Since
+          Cohort equals cohort size.
+
+      - name: buyers
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id) retained in lag_month
+          (ds_month_value months after cohort) within the same geo.
+
+    metrics:
+      - name: buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of pre-aggregated buyers (distinct retained users at the
+          cohort × geo × lag grain). At native grain equals view.sql
+          buyers.
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: cohort_buyers
+        type: simple
+        label: Cohort Buyers
+        description: >
+          Sum of pre-aggregated cohort_buyers. At a single
+          ds_month_value equals cohort size; summing across lag months
+          multi-counts the same cohort.
+        agg: sum
+        expr: cohort_buyers
+        fill_nulls_with: 0
+
+      - name: buyer_retention
+        type: ratio
+        label: Buyer Retention
+        description: >
+          SUM(buyers) / SUM(cohort_buyers). Filter or group by
+          ds_month_value (Months Since Cohort) for sheet-parity retention
+          curves.
+        numerator: buyers
+        denominator: cohort_buyers

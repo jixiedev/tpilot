@@ -1,0 +1,620 @@
+version: 2
+
+models:
+  - name: mde_ads_performance_all__f09aa270_e5f9_d7
+    description: >
+      Logical view for Tableau workbook mde.ads_performance All (Custom SQL
+      Query). Pass-through of Hive mde.ads_performance at grain
+      dt × touch_event × channel × campaign_id × country_code with Singular
+      taxonomy attributes and Wish-attributed engagement / commerce measures.
+      Implements `SELECT * FROM hive.mde.ads_performance` over the Hive wrapper
+      via ref(); does not rewrite the physical model.
+    config:
+      meta:
+        tableau:
+          project: ""
+          workbook: mde.ads_performance All
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,51e7f395-2ce1-81a3-33f2-5ca1d9c831f8,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/unknown/mde_ads_performance_all/mde_ads_performance_all__f09aa270_e5f9_d7.json
+          physical_tables:
+            - mde.ads_performance
+          hive_models:
+            - ads_performance
+        usage: >
+          Pre-aggregated campaign × country × day paid-media performance view.
+          Always filter metric_time / dt first for partition pruning. Example
+          group-by: dt, touch_event, channel, campaign_id, country_code,
+          region, mega_region, platform. reported_* are Singular network-
+          reported; num_marketing_clicks and commerce metrics are Wish-
+          attributed. platform is Singular taxonomy, not android/ios/web
+          client splits. user_target / reported_lifecycle are Singular
+          targeting labels, not Wish ULC (new_* / retained_* / resurrected_*).
+          Fractional num_dau / num_buyers / gmv are expected from multi-touch
+          normalization. net_profit is revenue minus spend only.
+        query_time_group_by:
+          - dt
+          - touch_event
+          - channel
+          - campaign_id
+          - campaign_name
+          - account_name
+          - country_code
+          - country_name
+          - subregion
+          - region
+          - mega_region
+          - platform
+          - bid_type
+          - user_target
+          - objective
+          - reported_lifecycle
+        parity_notes:
+          - "view.sql is SELECT * FROM hive.mde.ads_performance with no joins/filters; Tableau SQL is an explicit-column pass-through via ref('ads_performance')."
+          - "dt is date-cast in the Hive wrapper (source varchar YYYY-MM-DD); true grain is day; America/Los_Angeles upstream clocks."
+          - "Surrogate mde_ads_performance_all_id added for MetricFlow primary entity; not in Tableau Custom SQL output."
+          - "Wrapper-only columns touch_event_name / region_name / ads_performance_id are omitted (not in catalog fields)."
+          - "Measures are already at campaign×country×day grain; simple sum metrics roll up those pre-aggregates (sum-of-slice, including fractional MTA)."
+    semantic_model:
+      enabled: true
+      name: mde_ads_performance_all_f09aa270_e5f9_d7
+    agg_time_dimension: dt
+
+    columns:
+      - name: mde_ads_performance_all_id
+        description: >
+          Surrogate primary key:
+          dt|touch_event|channel|campaign_id|country_code.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: mde_ads_performance_all_row
+          description: >
+            One campaign × country × day paid-media performance slice for the
+            Tableau mde.ads_performance All datasource.
+
+      - name: dt
+        description: >
+          Reporting calendar day from ads_performance (date). True grain is
+          day. Hive partition / coalesce of Singular cost day and MDE
+          attribution day; upstream Wish clocks use America/Los_Angeles.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: touch_event
+        description: Paid-ad attribution touch type (brand ads / performance ads).
+        dimension:
+          type: categorical
+          label: touch_event
+
+      - name: channel
+        description: Singular media source / network name.
+        dimension:
+          type: categorical
+          label: channel
+
+      - name: campaign_id
+        description: Singular unified campaign identifier.
+        dimension:
+          type: categorical
+          label: campaign_id
+
+      - name: campaign_name
+        description: Singular ad-network campaign name.
+        dimension:
+          type: categorical
+          label: campaign_name
+
+      - name: account_name
+        description: Singular ad account name.
+        dimension:
+          type: categorical
+          label: account_name
+
+      - name: country_code
+        description: Uppercased ISO-style country code for spend / attribution geo.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: country_name
+        description: Human-readable country name from dim_region_country.
+        dimension:
+          type: categorical
+          label: country_name
+
+      - name: subregion
+        description: Finest marketing geography from dim_region_country.
+        dimension:
+          type: categorical
+          label: subregion
+
+      - name: region
+        description: Wish mid-level marketing region code.
+        dimension:
+          type: categorical
+          label: region
+
+      - name: mega_region
+        description: Coarsest reporting geography from dim_region_country.
+        dimension:
+          type: categorical
+          label: mega_region
+
+      - name: platform
+        description: >
+          Singular campaign platform taxonomy (not Wish android/ios/web client).
+        dimension:
+          type: categorical
+          label: platform
+
+      - name: bid_type
+        description: Singular bid / optimization type.
+        dimension:
+          type: categorical
+          label: bid_type
+
+      - name: user_target
+        description: >
+          Singular buyer lifecycle targeting label (not Wish ULC).
+        dimension:
+          type: categorical
+          label: user_target
+
+      - name: objective
+        description: Singular campaign objective.
+        dimension:
+          type: categorical
+          label: objective
+
+      - name: reported_lifecycle
+        description: Copy of user_target at insert time (Singular targeting label).
+        dimension:
+          type: categorical
+          label: reported_lifecycle
+
+      - name: spend
+        description: Paid media cost at the grain (pre-aggregated).
+      - name: num_marketing_clicks
+        description: Wish-attributed marketing clicks at the grain.
+      - name: num_dau
+        description: Attributed DAU (multi-touch normalized; fractional OK).
+      - name: num_buyers
+        description: Attributed buyers (multi-touch normalized).
+      - name: num_order
+        description: Attributed distinct order count (normalized).
+      - name: num_txn
+        description: Attributed distinct transaction count (normalized).
+      - name: gmv
+        description: Attributed commerce GMV at the grain.
+      - name: revenue
+        description: Attributed marketplace raw revenue at the grain.
+      - name: net_profit
+        description: revenue minus spend at the grain.
+      - name: reported_impressions
+        description: Ad-network reported impressions from Singular.
+      - name: reported_clicks
+        description: Ad-network reported clicks from Singular.
+      - name: reported_installs
+        description: Ad-network reported installs from Singular.
+      - name: registered_clicks
+        description: Marketing clicks attributed to Registered users.
+      - name: registered_dau
+        description: Attributed DAU for Registered users.
+      - name: guest_clicks
+        description: Marketing clicks attributed to Guest users.
+      - name: guest_dau
+        description: Attributed DAU for Guest users.
+      - name: new_clicks
+        description: Marketing clicks for New user lifecycle.
+      - name: new_dau
+        description: Attributed DAU for New users.
+      - name: new_buyers
+        description: Attributed buyers with buyer_lifecycle = New.
+      - name: new_gmv
+        description: Attributed GMV from New buyers.
+      - name: retained_clicks
+        description: Marketing clicks for Retained user lifecycle.
+      - name: retained_dau
+        description: Attributed DAU for Retained users.
+      - name: retained_buyers
+        description: Attributed buyers with buyer_lifecycle = Retained.
+      - name: retained_gmv
+        description: Attributed GMV from Retained buyers.
+      - name: resurrected_clicks
+        description: Marketing clicks for Resurrected user lifecycle.
+      - name: resurrected_dau
+        description: Attributed DAU for Resurrected users.
+      - name: resurrected_buyers
+        description: Attributed buyers with buyer_lifecycle = Resurrected.
+      - name: resurrected_gmv
+        description: Attributed GMV from Resurrected buyers.
+      - name: android_clicks
+        description: Marketing clicks on Android Wish clients.
+      - name: android_dau
+        description: Attributed DAU on Android clients.
+      - name: android_buyers
+        description: Attributed buyers on Android clients.
+      - name: android_gmv
+        description: Attributed GMV on Android clients.
+      - name: ios_clicks
+        description: Marketing clicks on iOS Wish clients.
+      - name: ios_dau
+        description: Attributed DAU on iOS clients.
+      - name: ios_buyers
+        description: Attributed buyers on iOS clients.
+      - name: ios_gmv
+        description: Attributed GMV on iOS clients.
+      - name: mobileweb_clicks
+        description: Marketing clicks on mobile web.
+      - name: mobileweb_dau
+        description: Attributed DAU on mobileweb.
+      - name: mobileweb_buyers
+        description: Attributed buyers on mobileweb.
+      - name: mobileweb_gmv
+        description: Attributed GMV on mobileweb.
+      - name: web_clicks
+        description: Marketing clicks on desktop web.
+      - name: web_dau
+        description: Attributed DAU on web.
+      - name: web_buyers
+        description: Attributed buyers on web.
+      - name: web_gmv
+        description: Attributed GMV on web.
+
+    metrics:
+      - name: spend
+        type: simple
+        label: spend
+        description: Sum of paid media cost at the view grain.
+        agg: sum
+        expr: spend
+        fill_nulls_with: 0
+
+      - name: num_marketing_clicks
+        type: simple
+        label: num_marketing_clicks
+        description: Sum of Wish-attributed marketing clicks.
+        agg: sum
+        expr: num_marketing_clicks
+        fill_nulls_with: 0
+
+      - name: num_dau
+        type: simple
+        label: num_dau
+        description: Sum of attributed DAU (multi-touch normalized).
+        agg: sum
+        expr: num_dau
+        fill_nulls_with: 0
+
+      - name: num_buyers
+        type: simple
+        label: num_buyers
+        description: Sum of attributed buyers (multi-touch normalized).
+        agg: sum
+        expr: num_buyers
+        fill_nulls_with: 0
+
+      - name: num_order
+        type: simple
+        label: num_order
+        description: Sum of attributed order counts.
+        agg: sum
+        expr: num_order
+        fill_nulls_with: 0
+
+      - name: num_txn
+        type: simple
+        label: num_txn
+        description: Sum of attributed transaction counts.
+        agg: sum
+        expr: num_txn
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: Sum of attributed commerce GMV.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: Sum of attributed marketplace revenue.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: net_profit
+        type: simple
+        label: net_profit
+        description: Sum of revenue minus spend.
+        agg: sum
+        expr: net_profit
+        fill_nulls_with: 0
+
+      - name: reported_impressions
+        type: simple
+        label: reported_impressions
+        description: Sum of Singular reported impressions.
+        agg: sum
+        expr: reported_impressions
+        fill_nulls_with: 0
+
+      - name: reported_clicks
+        type: simple
+        label: reported_clicks
+        description: Sum of Singular reported clicks.
+        agg: sum
+        expr: reported_clicks
+        fill_nulls_with: 0
+
+      - name: reported_installs
+        type: simple
+        label: reported_installs
+        description: Sum of Singular reported installs.
+        agg: sum
+        expr: reported_installs
+        fill_nulls_with: 0
+
+      - name: registered_clicks
+        type: simple
+        label: registered_clicks
+        description: Sum of Registered-user marketing clicks.
+        agg: sum
+        expr: registered_clicks
+        fill_nulls_with: 0
+
+      - name: registered_dau
+        type: simple
+        label: registered_dau
+        description: Sum of Registered-user attributed DAU.
+        agg: sum
+        expr: registered_dau
+        fill_nulls_with: 0
+
+      - name: guest_clicks
+        type: simple
+        label: guest_clicks
+        description: Sum of Guest-user marketing clicks.
+        agg: sum
+        expr: guest_clicks
+        fill_nulls_with: 0
+
+      - name: guest_dau
+        type: simple
+        label: guest_dau
+        description: Sum of Guest-user attributed DAU.
+        agg: sum
+        expr: guest_dau
+        fill_nulls_with: 0
+
+      - name: new_clicks
+        type: simple
+        label: new_clicks
+        description: Sum of New-lifecycle marketing clicks.
+        agg: sum
+        expr: new_clicks
+        fill_nulls_with: 0
+
+      - name: new_dau
+        type: simple
+        label: new_dau
+        description: Sum of New-lifecycle attributed DAU.
+        agg: sum
+        expr: new_dau
+        fill_nulls_with: 0
+
+      - name: new_buyers
+        type: simple
+        label: new_buyers
+        description: Sum of New-lifecycle attributed buyers.
+        agg: sum
+        expr: new_buyers
+        fill_nulls_with: 0
+
+      - name: new_gmv
+        type: simple
+        label: new_gmv
+        description: Sum of New-buyer attributed GMV.
+        agg: sum
+        expr: new_gmv
+        fill_nulls_with: 0
+
+      - name: retained_clicks
+        type: simple
+        label: retained_clicks
+        description: Sum of Retained-lifecycle marketing clicks.
+        agg: sum
+        expr: retained_clicks
+        fill_nulls_with: 0
+
+      - name: retained_dau
+        type: simple
+        label: retained_dau
+        description: Sum of Retained-lifecycle attributed DAU.
+        agg: sum
+        expr: retained_dau
+        fill_nulls_with: 0
+
+      - name: retained_buyers
+        type: simple
+        label: retained_buyers
+        description: Sum of Retained-lifecycle attributed buyers.
+        agg: sum
+        expr: retained_buyers
+        fill_nulls_with: 0
+
+      - name: retained_gmv
+        type: simple
+        label: retained_gmv
+        description: Sum of Retained-buyer attributed GMV.
+        agg: sum
+        expr: retained_gmv
+        fill_nulls_with: 0
+
+      - name: resurrected_clicks
+        type: simple
+        label: resurrected_clicks
+        description: Sum of Resurrected-lifecycle marketing clicks.
+        agg: sum
+        expr: resurrected_clicks
+        fill_nulls_with: 0
+
+      - name: resurrected_dau
+        type: simple
+        label: resurrected_dau
+        description: Sum of Resurrected-lifecycle attributed DAU.
+        agg: sum
+        expr: resurrected_dau
+        fill_nulls_with: 0
+
+      - name: resurrected_buyers
+        type: simple
+        label: resurrected_buyers
+        description: Sum of Resurrected-lifecycle attributed buyers.
+        agg: sum
+        expr: resurrected_buyers
+        fill_nulls_with: 0
+
+      - name: resurrected_gmv
+        type: simple
+        label: resurrected_gmv
+        description: Sum of Resurrected-buyer attributed GMV.
+        agg: sum
+        expr: resurrected_gmv
+        fill_nulls_with: 0
+
+      - name: android_clicks
+        type: simple
+        label: android_clicks
+        description: Sum of Android-client marketing clicks.
+        agg: sum
+        expr: android_clicks
+        fill_nulls_with: 0
+
+      - name: android_dau
+        type: simple
+        label: android_dau
+        description: Sum of Android-client attributed DAU.
+        agg: sum
+        expr: android_dau
+        fill_nulls_with: 0
+
+      - name: android_buyers
+        type: simple
+        label: android_buyers
+        description: Sum of Android-client attributed buyers.
+        agg: sum
+        expr: android_buyers
+        fill_nulls_with: 0
+
+      - name: android_gmv
+        type: simple
+        label: android_gmv
+        description: Sum of Android-client attributed GMV.
+        agg: sum
+        expr: android_gmv
+        fill_nulls_with: 0
+
+      - name: ios_clicks
+        type: simple
+        label: ios_clicks
+        description: Sum of iOS-client marketing clicks.
+        agg: sum
+        expr: ios_clicks
+        fill_nulls_with: 0
+
+      - name: ios_dau
+        type: simple
+        label: ios_dau
+        description: Sum of iOS-client attributed DAU.
+        agg: sum
+        expr: ios_dau
+        fill_nulls_with: 0
+
+      - name: ios_buyers
+        type: simple
+        label: ios_buyers
+        description: Sum of iOS-client attributed buyers.
+        agg: sum
+        expr: ios_buyers
+        fill_nulls_with: 0
+
+      - name: ios_gmv
+        type: simple
+        label: ios_gmv
+        description: Sum of iOS-client attributed GMV.
+        agg: sum
+        expr: ios_gmv
+        fill_nulls_with: 0
+
+      - name: mobileweb_clicks
+        type: simple
+        label: mobileweb_clicks
+        description: Sum of mobileweb marketing clicks.
+        agg: sum
+        expr: mobileweb_clicks
+        fill_nulls_with: 0
+
+      - name: mobileweb_dau
+        type: simple
+        label: mobileweb_dau
+        description: Sum of mobileweb attributed DAU.
+        agg: sum
+        expr: mobileweb_dau
+        fill_nulls_with: 0
+
+      - name: mobileweb_buyers
+        type: simple
+        label: mobileweb_buyers
+        description: Sum of mobileweb attributed buyers.
+        agg: sum
+        expr: mobileweb_buyers
+        fill_nulls_with: 0
+
+      - name: mobileweb_gmv
+        type: simple
+        label: mobileweb_gmv
+        description: Sum of mobileweb attributed GMV.
+        agg: sum
+        expr: mobileweb_gmv
+        fill_nulls_with: 0
+
+      - name: web_clicks
+        type: simple
+        label: web_clicks
+        description: Sum of desktop-web marketing clicks.
+        agg: sum
+        expr: web_clicks
+        fill_nulls_with: 0
+
+      - name: web_dau
+        type: simple
+        label: web_dau
+        description: Sum of desktop-web attributed DAU.
+        agg: sum
+        expr: web_dau
+        fill_nulls_with: 0
+
+      - name: web_buyers
+        type: simple
+        label: web_buyers
+        description: Sum of desktop-web attributed buyers.
+        agg: sum
+        expr: web_buyers
+        fill_nulls_with: 0
+
+      - name: web_gmv
+        type: simple
+        label: web_gmv
+        description: Sum of desktop-web attributed GMV.
+        agg: sum
+        expr: web_gmv
+        fill_nulls_with: 0

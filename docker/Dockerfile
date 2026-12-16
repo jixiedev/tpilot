@@ -18,7 +18,7 @@
 # Layout (WORKDIR /tahoepilot):
 #   /tahoepilot/config           every configuration file (toml/json, agents/, metrics/);
 #                                mount a ConfigMap here to override the bundled copy
-#   /tahoepilot/semantic_models  dbt semantic models (<db>/<model>.{yml,sql});
+#   /tahoepilot/semantic_models  dbt semantic models (<group>/<db>/<model>.{yml,sql});
 #                                mount the git-sync volume here
 #   /tahoepilot/secrets          secrets.env (KEY=value lines); mount a k8s Secret here
 #   /data                        runtime state; mount a PVC and set [paths].data_dir = "/data"

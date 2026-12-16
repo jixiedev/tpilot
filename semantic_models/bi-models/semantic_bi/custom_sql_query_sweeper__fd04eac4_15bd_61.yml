@@ -1,0 +1,329 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__fd04eac4_15bd_61
+    description: >
+      Temporary Bot User Analysis logical view (Consumer Data /
+      Temporary Bot User Analysis / Custom SQL Query). One row per
+      dt × touch_event × channel × campaign_id × client × country_code ×
+      user_type × is_bot × is_good_dau with pre-aggregated distinct DAU,
+      A2C users, buyers, and click users. DAU from daily_user_attribution
+      LEFT JOIN likely_bot_users on user_id + dt for Human/Bot labeling.
+      Keeps daily grain; catalog averages CTE (round(avg(...),0) across
+      days, drop dt) is query-time via avg_* derived metrics.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: Temporary Bot User Analysis
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,29467a1c-bdc6-2097-71b6-443cb9456fd1,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/temporary_bot_user_analysis/custom_sql_query_sweeper__fd04eac4_15bd_61.json
+          physical_tables:
+            - mde.daily_user_attribution
+            - risk_datamart.likely_bot_users
+          hive_models:
+            - daily_user_attribution
+            - likely_bot_users
+        grain: >
+          One row per (dt, touch_event, channel, campaign_id, client,
+          country_code, user_type, is_bot, is_good_dau) with
+          count(distinct user_id) measures. Matches catalog daily CTE;
+          finer than the final averages collapse that drops dt.
+        usage: >
+          Group by metric_time / dt plus touch_event, channel,
+          campaign_id, client, country_code, user_type, is_bot,
+          and/or is_good_dau. Count measures are pre-aggregated at daily
+          × segment grain; SUM across days does not equal distinct users
+          over a multi-day range. Apply dt >= '2023-08-02' at query time.
+          Ratios: A2C Rate = a2c_users / click_users; CVR = buyers / dau.
+          Avg.* metrics (sum / countd(dt_key)) approximate the catalog
+          averages CTE without round(..., 0). Selected Column / Row
+          Dimension parameter switches are query-time group-by only —
+          pick the matching dimension or omit. % of DAU is a Tableau
+          table calc (dau / TOTAL(dau)) — compute share at query time.
+        query_time_filters:
+          - "dt >= '2023-08-02' on daily_user_attribution and likely_bot_users (catalog extract lookback; not baked)"
+        query_time_group_by:
+          - dt
+          - touch_event
+          - channel
+          - campaign_id
+          - client
+          - country_code
+          - user_type
+          - is_bot
+          - is_good_dau
+        query_time_dimensions:
+          - "Selected Column Dimension": >
+              Tableau parameter [Column Dimension]: campaign_id /
+              channel / client / country_code / is_bot / touch_event /
+              user_type / is_good_dau / None→NULL. Choose the matching
+              group-by dimension at query time; do not materialize.
+          - "Selected Row Dimension 1": >
+              Tableau parameter [Row Dimension 1]: same switch set as
+              Column Dimension (including None→NULL). Query-time only.
+          - "Selected Row Dimension 2": >
+              Tableau parameter [Row Dimension 2]: same switch set
+              without None branch. Query-time only.
+          - "Selected Row Dimension 3": >
+              Tableau parameter [Row Dimension 3]: same switch set as
+              Column Dimension (including None→NULL). Query-time only.
+          - "% of DAU": >
+              Tableau table calculation dau / TOTAL(dau). Compute
+              share-of-total at query time; not a MetricFlow metric.
+        parity_notes:
+          - "Matched view.sql daily CTE: LEFT JOIN bots on user_id+dt; count(distinct) dau / a2c_users / buyers / click_users; CASE labels for user_type / is_bot / is_good_dau."
+          - "Kept finer daily grain (with dt) instead of catalog averages CTE that drops dt and round(avg(...),0). Use avg_* derived metrics for average-daily parity; round not applied."
+          - "Omitted extract window dt >= '2023-08-02' on both sources (query-time)."
+          - "dau_users GROUP BY without aggregates preserved as distinct of attribution attrs (same as catalog)."
+          - "Selected Column / Row Dimension parameter switches left as query-time group-by."
+          - "% of DAU (TOTAL table calc) left as query-time."
+          - "Hive wrappers cast dt to date; joins are date-typed (catalog compared varchar partitions)."
+          - "Tableau Total * measures sum pre-averaged extract columns; at daily grain SUM crosses days as sum-of-daily-distincts. Prefer avg_* or metric_time filters when matching the averages extract."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_fd04eac4_15bd_61
+    agg_time_dimension: dt
+    primary_entity: temporary_bot_user_analysis_daily_slice
+
+    columns:
+      - name: dt
+        description: >
+          Activity calendar day from daily_user_attribution (Hive
+          partition cast to date). Anchors DAU membership and bot join.
+        granularity: day
+        dimension:
+          type: time
+          label: Date
+          is_partition: true
+
+      - name: dt_key
+        description: >
+          Varchar copy of dt for count_distinct day denominators in
+          avg_* metrics (MetricFlow cannot countd the time dimension
+          directly).
+        dimension:
+          type: categorical
+          label: Date key
+
+      - name: touch_event
+        description: >
+          Last-touch marketing event from daily_user_attribution.
+        dimension:
+          type: categorical
+          label: touch_event
+
+      - name: channel
+        description: >
+          Attribution channel from daily_user_attribution.
+        dimension:
+          type: categorical
+          label: channel
+
+      - name: campaign_id
+        description: >
+          Attribution campaign id from daily_user_attribution.
+        dimension:
+          type: categorical
+          label: campaign_id
+
+      - name: client
+        description: >
+          Client / platform code from daily_user_attribution.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Country code from daily_user_attribution.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: user_type
+        description: >
+          Registered → Reg User; else Guest (catalog CASE on
+          daily_user_attribution.user_type).
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: is_bot
+        description: >
+          Human when likely_bot_v1 is null or 0; else Bot (LEFT JOIN
+          likely_bot_users).
+        dimension:
+          type: categorical
+          label: is_bot
+
+      - name: is_good_dau
+        description: >
+          Good DAU when num_clicks > 0 or num_a2c_actions > 0; else
+          Not Good DAU.
+        dimension:
+          type: categorical
+          label: is_good_dau
+
+      - name: dau
+        description: >
+          count(distinct user_id) at daily × segment grain.
+      - name: a2c_users
+        description: >
+          count(distinct user_id) where num_a2c_actions > 0 at view grain.
+      - name: buyers
+        description: >
+          count(distinct user_id) where is_buyer = 1 at view grain.
+      - name: click_users
+        description: >
+          count(distinct user_id) where num_clicks > 0 at view grain.
+
+    metrics:
+      - name: dau
+        type: simple
+        label: dau
+        description: >
+          Sum of pre-aggregated distinct DAU counts at the queried
+          grain (Tableau [dau]).
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: a2c_users
+        type: simple
+        label: a2c_users
+        description: >
+          Sum of pre-aggregated distinct A2C-user counts
+          (Tableau [a2c_users]).
+        agg: sum
+        expr: a2c_users
+        fill_nulls_with: 0
+
+      - name: buyers
+        type: simple
+        label: buyers
+        description: >
+          Sum of pre-aggregated distinct buyer counts
+          (Tableau [buyers]).
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: click_users
+        type: simple
+        label: click_users
+        description: >
+          Sum of pre-aggregated distinct click-user counts
+          (Tableau [click_users]).
+        agg: sum
+        expr: click_users
+        fill_nulls_with: 0
+
+      - name: total_dau
+        type: simple
+        label: Total DAU
+        description: >
+          Sum of pre-aggregated distinct DAU counts
+          (Tableau Total DAU = sum([dau])).
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: total_a2c_users
+        type: simple
+        label: Total A2C Users
+        description: >
+          Sum of pre-aggregated distinct A2C-user counts
+          (Tableau Total A2C Users = sum([a2c_users])).
+        agg: sum
+        expr: a2c_users
+        fill_nulls_with: 0
+
+      - name: total_buyers
+        type: simple
+        label: Total Buyers
+        description: >
+          Sum of pre-aggregated distinct buyer counts
+          (Tableau Total Buyers = sum([buyers])).
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: total_click_users
+        type: simple
+        label: Total Click Users
+        description: >
+          Sum of pre-aggregated distinct click-user counts
+          (Tableau Total Click Users = sum([click_users])).
+        agg: sum
+        expr: click_users
+        fill_nulls_with: 0
+
+      - name: distinct_days
+        type: simple
+        label: Distinct Days
+        description: >
+          count_distinct(dt_key) for avg_* denominators.
+        agg: count_distinct
+        expr: dt_key
+
+      - name: a2c_rate
+        type: ratio
+        label: A2C Rate
+        description: >
+          a2c_users / click_users (catalog A2C Rate).
+        numerator: a2c_users
+        denominator: click_users
+
+      - name: cvr
+        type: ratio
+        label: CVR
+        description: >
+          buyers / dau (catalog CVR).
+        numerator: buyers
+        denominator: dau
+
+      - name: avg_dau
+        type: derived
+        label: Avg DAU
+        description: >
+          sum(dau) / countd(dt) approximating catalog averages.dau
+          (round(avg(dau),0) without round).
+        expr: dau / nullif(distinct_days, 0)
+        input_metrics:
+          - name: dau
+          - name: distinct_days
+
+      - name: avg_a2c_users
+        type: derived
+        label: Avg A2C Users
+        description: >
+          sum(a2c_users) / countd(dt) approximating catalog
+          averages.a2c_users without round.
+        expr: a2c_users / nullif(distinct_days, 0)
+        input_metrics:
+          - name: a2c_users
+          - name: distinct_days
+
+      - name: avg_buyers
+        type: derived
+        label: Avg Buyers
+        description: >
+          sum(buyers) / countd(dt) approximating catalog
+          averages.buyers without round.
+        expr: buyers / nullif(distinct_days, 0)
+        input_metrics:
+          - name: buyers
+          - name: distinct_days
+
+      - name: avg_click_users
+        type: derived
+        label: Avg Click Users
+        description: >
+          sum(click_users) / countd(dt) approximating catalog
+          averages.click_users without round.
+        expr: click_users / nullif(distinct_days, 0)
+        input_metrics:
+          - name: click_users
+          - name: distinct_days

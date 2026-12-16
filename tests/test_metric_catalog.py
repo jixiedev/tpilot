@@ -103,3 +103,92 @@ def test_tool_schemas_are_provider_safe() -> None:
         props = convert_to_openai_function(t)["parameters"]["properties"]
         for spec in props.values():
             assert "enum" not in spec and "anyOf" not in spec and "const" not in spec
+
+
+def test_catalog_holds_hive_and_tableau_models() -> None:
+    models, _ = M.load_root_member_assign()
+    databases = {M.load_model(name).db for name in models}
+    assert "semantic_bi" in databases and {"core_data", "wish"} <= databases
+    assert "dau_attribution" in models and "audit__93b98736_b3a7_c8" in models
+    assert len(M.load_roots()) > 75  # Hive roots plus the ones the Tableau models added
+    assert M.catalog_names() == ["default"] and M.active_catalog() == "default"
+
+
+def test_use_catalog_rejects_unknown_names() -> None:
+    with pytest.raises(ValueError, match="unknown metric catalog"):
+        with M.use_catalog("no_such_catalog"):
+            pass
+    with pytest.raises(ValueError):
+        M.metric_catalog_tools("no_such_catalog")
+
+
+def test_tableau_card_is_semantic_bi_with_source_tables() -> None:
+    models, _ = M.load_root_member_assign()
+    take_rate = next(a for a in models["audit__93b98736_b3a7_c8"][1] if a.metric == "take_rate")
+    cards, message = M.find_models_metrics_cards(take_rate.root_id, take_rate.member_id, limit=20)
+    card = next((c for c in cards if c["name"] == "audit__93b98736_b3a7_c8"), None)
+    assert card is not None, message
+    assert card["physical_tables"] == ["semantic_bi.audit__93b98736_b3a7_c8"]
+    assert "analytics.daily_rev_tahoe" in card["source_tables"]
+
+
+def test_hive_card_has_no_source_tables() -> None:
+    cards, _ = M.find_models_metrics_cards("gmv", "sum_excl_ltd", limit=20)
+    hive = next(c for c in cards if c["name"] == "fact_trans_detail")
+    assert hive["physical_tables"] == ["wish.fact_trans_detail"] and hive["source_tables"] == []
+
+
+def test_pinned_tools_read_their_catalog(tiny_metric_catalog: str) -> None:
+    pinned = {t.name: t for t in M.metric_catalog_tools(tiny_metric_catalog)}
+    assert set(pinned) == M.CATALOG_TOOL_NAMES
+    assert json.loads(pinned["search_metric_catalog"].invoke({"pattern": "zz_tiny"}))["match_count"] == 1
+    assert json.loads(M.search_metric_catalog.invoke({"pattern": "zz_tiny"}))["match_count"] == 0
+    assert "zz_tiny" in pinned["search_metric_catalog"].description
+    described = json.loads(pinned["describe_metric_models"].invoke({"root_id": "zz_tiny", "member_id": "only"}))
+    assert [m["name"] for m in described["models"]] == ["fct_dau"]
+    assert pinned["find_models_metrics"].args.keys() == M.find_models_metrics.args.keys()
+    assert M.active_catalog() == "default"  # the pinned call does not leak its catalog
+
+
+def test_pin_metric_catalog_replaces_only_catalog_tools(tiny_metric_catalog: str) -> None:
+    other = M.TOOLS[0].model_copy(update={"name": "other_tool"})
+    tools = M.pin_metric_catalog([*M.TOOLS, other], tiny_metric_catalog)
+    assert [t.name for t in tools] == [*(t.name for t in M.TOOLS), "other_tool"]
+    assert tools[-1] is other and all(t is not o for t, o in zip(tools, M.TOOLS))
+
+
+def test_catalog_folders_merge_in_order(tmp_path, monkeypatch) -> None:
+    from tahoepilot.settings.semantic_config import CatalogFiles, SemanticPaths
+
+    base, extra = tmp_path / "base", tmp_path / "extra"
+    for folder in (base, extra):
+        folder.mkdir()
+    header_root = "root_id|root_zh|kind|definition|not_a|aliases\n"
+    header_member = "root_id|member_id|member_zh|definition|is_default|scope_filter|time_basis|attribution|aliases\n"
+    (base / "final_root.csv").write_text(header_root + "a|A|count|old||\n")
+    (base / "root_member.csv").write_text(header_member + "a|x|X|old|Y||||\n")
+    (base / "root_member_assign.json").write_text(json.dumps({"models": []}))
+    (extra / "final_root.csv").write_text(header_root + "a|A|count|new||\nb|B|count|b root||\n")
+    (extra / "root_member.csv").write_text(header_member + "a|x|X|new|Y||||\nb|y|Y|b member|Y||||\n")
+    metric = {"metric": "m", "root_id": "b", "member_id": "y", "related_ratio": 0.9, "agg": "sum",
+              "kind": "count", "confidence": "high", "metric_description": "", "evidence": ""}
+    (extra / "root_member_assign.json").write_text(
+        json.dumps({"models": [{"model": "t", "model_description": "", "metrics": [metric]}]})
+    )
+    paths = SemanticPaths(
+        models_dir=tmp_path, metric_root=base / "final_root.csv", metric_member=base / "root_member.csv",
+        metric_assign=base / "root_member_assign.json",
+        catalogs={"base": (CatalogFiles.in_folder(base),),
+                  "both": (CatalogFiles.in_folder(base), CatalogFiles.in_folder(extra))},
+        default_catalog="base",
+    )
+    monkeypatch.setattr(M, "get_semantic_paths", lambda: paths)
+    M.clear_catalog_cache()
+    try:
+        assert M.load_roots()["a"].definition == "old" and "b" not in M.load_roots()
+        with M.use_catalog("both"):
+            assert M.load_roots()["a"].definition == "new" and "b" in M.load_roots()
+            assert [m.definition for m in M.load_members()["a"]] == ["new"]
+            assert [a.model for a in M.load_root_member_assign()[1][("b", "y")]] == ["t"]
+    finally:
+        M.clear_catalog_cache()

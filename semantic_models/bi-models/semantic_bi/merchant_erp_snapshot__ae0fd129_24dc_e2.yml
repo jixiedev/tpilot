@@ -1,0 +1,286 @@
+version: 2
+
+models:
+  - name: merchant_erp_snapshot__ae0fd129_24dc_e2
+    description: >
+      Tableau Custom SQL datasource for WishX Business Development /
+      Daily Stats - BD - V2 / Custom SQL Query (merchant ERP snapshot).
+      Merchants from wish.dim_all_merchants enriched with country
+      geography, BD status/region, ERP partner arrays, product upload
+      counts, and LEFT JOINed to fact_trans_detail aggregates at
+      order_quarter. Pre-aggregated GMV / refunds match catalog
+      view.sql; product counts are merchant-level (use MAX / COUNT
+      DISTINCT, not SUM).
+    config:
+      meta:
+        tableau:
+          project: WishX Business Development
+          workbook: Daily Stats - BD - V2
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,24fae60d-d53d-59c1-673b-3536ecb2fd1d,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/wishx_business_development/daily_stats_bd_v2/merchant_erp_snapshot__ae0fd129_24dc_e2.json
+          physical_tables:
+            - core_data.dim_all_countries
+            - merchant_external_api.merchant_authorization
+            - wish.dim_all_merchants
+            - wish.dim_all_products
+            - wish.fact_trans_detail
+          hive_models:
+            - dim_all_countries
+            - merchant_authorization
+            - wish__dim_all_merchants
+            - dim_all_products
+            - fact_trans_detail
+        grain: >
+          One row per merchant × (nullable) order_quarter after dam LEFT
+          JOIN txn aggregates. Merchants with no matching approved
+          transactions appear with NULL order_quarter / gmv / refunds.
+          all_prods / active_prods / erps are merchant-level and repeat
+          across order_quarter rows.
+        usage: >
+          Example group-by: metric_time__quarter (order_quarter),
+          merchant_id, bd_rep, bd_status, merchant_country,
+          merchant_region, merchant_state, erps, reg_quarter. Apply
+          extract window at query time: order_quarter >= date
+          '2022-04-01' (stand-in for dt >= '2022-04-01'). Prefer MAX
+          metrics for product counts and COUNT DISTINCT for merchant
+          headcounts — do not SUM all_prods / active_prods across
+          quarters.
+        query_time_filters:
+          - "order_quarter >= date '2022-04-01' (catalog: dt >= '2022-04-01' on fact_trans_detail)"
+        query_time_group_by:
+          - merchant_id
+          - bd_rep
+          - bd_status
+          - merchant_country
+          - merchant_region
+          - merchant_state
+          - erps
+          - reg_quarter
+          - order_quarter
+        parity_notes:
+          - "order_state NOT IN (0,4,10) + order_approved_time IS NOT NULL are baked into the txn CTE (population filters)."
+          - "Extract window dt >= '2022-04-01' left as query-time; filter metric_time/order_quarter >= 2022-04-01."
+          - "erps exposed as array_join(array_agg(partner_name), ',') varchar for MetricFlow; catalog returns array_agg."
+          - "order_quarter = date_trunc('quarter', cast(dt as date)) cast to date; reg_quarter = date_trunc('quarter', from_unixtime(reg_time)) cast to date."
+          - "SELECT DISTINCT retained (matches view.sql)."
+          - "all_prods / active_prods are merchant-level; Active Products / All Products use agg max (Tableau FIXED MAX). Bare active_prods / all_prods measures also use max to avoid quarter fan-out overcount."
+          - "Gross GMV / Refund Amount / Net GMV sum pre-aggregated txn CTE columns; Net GMV = SUM(gmv) - SUM(IFNULL(refunds,0))."
+          - "% of All Merchants = Merchants w Transactions / # of Merchants (catalog formula); bound_formula string was truncated/garbled."
+          - "Merchant Country, Merchant State (role null) is a Tableau hierarchy — not materialized."
+          - "Surrogate merchant_erp_snapshot_id = merchant_id|order_quarter added for MetricFlow primary entity (not in catalog SELECT)."
+    semantic_model:
+      enabled: true
+      name: merchant_erp_snapshot_ae0fd129_24dc_e2
+    agg_time_dimension: order_quarter
+
+    columns:
+      - name: merchant_erp_snapshot_id
+        description: >
+          Surrogate key merchant_id|order_quarter (empty-string coalesced).
+          Identifies one view-grain row.
+        entity:
+          type: primary
+          name: merchant_erp_snapshot
+          description: >
+            One merchant ERP snapshot row at merchant × order_quarter
+            (nullable order_quarter when the merchant has no matching
+            transactions).
+
+      - name: reg_time
+        description: >
+          Merchant registration timestamp from from_unixtime(reg_time).
+          Day-grain time dimension for registration cohort filters.
+        granularity: day
+        dimension:
+          type: time
+          label: Registration Date
+
+      - name: reg_quarter
+        description: >
+          Registration quarter — date_trunc('quarter', from_unixtime(reg_time))
+          cast to date. Quarter grain.
+        granularity: quarter
+        dimension:
+          type: time
+          label: Registration Quarter
+
+      - name: merchant_id
+        description: Wish merchant ObjectId from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: Merchant ID
+
+      - name: merchant_name
+        description: Merchant display name.
+        dimension:
+          type: categorical
+          label: Merchant Name
+
+      - name: bd_rep
+        description: Business-development representative.
+        dimension:
+          type: categorical
+          label: BD Rep
+
+      - name: merchant_country
+        description: >
+          COALESCE(suspected_country, merchant_country) — Tableau
+          Merchant Country.
+        dimension:
+          type: categorical
+          label: Merchant Country
+
+      - name: merchant_region
+        description: >
+          Region bucket CN / US / Europe / BR / ROW from country +
+          continent rules in view.sql.
+        dimension:
+          type: categorical
+          label: Merchant Region
+
+      - name: bd_status
+        description: >
+          Managed when bd_rep NOT LIKE '%Support%', else GS.
+        dimension:
+          type: categorical
+          label: BD Status
+
+      - name: merchant_state
+        description: >
+          Human-readable merchant_state label (Pending, Approved, …).
+        dimension:
+          type: categorical
+          label: Merchant State
+
+      - name: erps
+        description: >
+          Comma-joined ERP partner_name list from
+          merchant_authorization (array_agg → array_join).
+        dimension:
+          type: categorical
+          label: ERPs
+
+      - name: order_quarter
+        description: >
+          Quarter-truncated order calendar date —
+          date_trunc('quarter', cast(dt as date)). Default metric time;
+          true grain is quarter. NULL when merchant has no matching
+          transactions.
+        granularity: quarter
+        dimension:
+          type: time
+          label: Order Quarter
+
+      # --- measure columns (pre-aggregated / merchant-level) ---
+      - name: gmv
+        description: >
+          Pre-aggregated SUM(paid_amount) at merchant × order_quarter
+          (Gross GMV).
+
+      - name: refunds
+        description: >
+          Pre-aggregated SUM(refund_amount) at merchant × order_quarter
+          (Refund Amount).
+
+      - name: all_prods
+        description: >
+          Merchant-level COUNT(_id) from dim_all_products. Repeated
+          across order_quarter rows — use MAX / COUNT DISTINCT, not SUM.
+
+      - name: active_prods
+        description: >
+          Merchant-level COUNT of commerce_active = 1 products.
+          Repeated across order_quarter rows — use MAX, not SUM.
+
+    metrics:
+      - name: of_merchants
+        type: simple
+        label: "# of Merchants"
+        description: COUNT DISTINCT merchant_id. Matches COUNTD(merchant_id).
+        agg: count_distinct
+        expr: merchant_id
+
+      - name: merchants_w_transactions
+        type: simple
+        label: Merchants w Transactions
+        description: >
+          COUNT DISTINCT merchant_id where gmv > 0.
+        agg: count_distinct
+        expr: "case when gmv > 0 then merchant_id end"
+
+      - name: pct_of_all_merchants
+        type: ratio
+        label: "% of All Merchants"
+        description: >
+          Merchants w Transactions / # of Merchants. Matches catalog
+          formula [Merchants w Transactions]/[# of Merchants].
+        numerator: merchants_w_transactions
+        denominator: of_merchants
+
+      - name: active_products
+        type: simple
+        label: "Active Products "
+        description: >
+          MAX(active_prods) per merchant (Tableau FIXED [Merchant ID]:
+          MAX(active_prods)). Avoids summing merchant-level counts
+          across order_quarter fan-out.
+        agg: max
+        expr: active_prods
+
+      - name: all_products
+        type: simple
+        label: All Products
+        description: >
+          MAX(all_prods) per merchant (Tableau FIXED [Merchant ID]:
+          MAX(all_prods)).
+        agg: max
+        expr: all_prods
+
+      - name: active_prods
+        type: simple
+        label: active_prods
+        description: >
+          MAX(active_prods) — same merchant-level column as Active
+          Products; max avoids quarter fan-out overcount vs Tableau
+          default SUM on the bare field.
+        agg: max
+        expr: active_prods
+
+      - name: all_prods
+        type: simple
+        label: all_prods
+        description: >
+          MAX(all_prods) — same merchant-level column as All Products;
+          max avoids quarter fan-out overcount vs Tableau default SUM.
+        agg: max
+        expr: all_prods
+
+      - name: gross_gmv
+        type: simple
+        label: Gross GMV
+        description: >
+          Sum of pre-aggregated paid_amount (gmv) at the queried grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: Refund Amount
+        description: >
+          Sum of pre-aggregated refund_amount (refunds) at the queried
+          grain.
+        agg: sum
+        expr: refunds
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: >
+          SUM(gmv) - SUM(IFNULL(refunds, 0)). Matches catalog
+          bound_formula.
+        agg: sum
+        expr: "gmv - coalesce(refunds, 0)"
+        fill_nulls_with: 0

@@ -50,6 +50,9 @@ _NULL_TEXTS = {"", "null", "none"}
 def values_equal(actual: Any, expected: Any) -> bool:
     """Whether a reply value satisfies an expected value.
 
+    - ``{"any_of": [a, b, ...]}`` expected: the reply value satisfies any one of the
+      alternatives, each compared by these same rules (an alternative that is a
+      list needs all its items, e.g. ``[["semantic_bi.m.x"], ["wish.t1", "wish.t2"]]``).
     - ``None`` expected: the reply must be ``null`` (or empty / "null" / "none").
     - A list expected and a list in the reply: every expected item must be in the
       reply (order-free; extra items are allowed, e.g. more upstream tables).
@@ -58,6 +61,8 @@ def values_equal(actual: Any, expected: Any) -> bool:
     - Otherwise numbers compare as floats and the rest as stripped, case-folded
       strings; an empty expected string matches any value.
     """
+    if isinstance(expected, dict) and set(expected) == {"any_of"}:
+        return any(values_equal(actual, alternative) for alternative in expected["any_of"])
     if expected is None:
         return actual is None or str(actual).strip().casefold() in _NULL_TEXTS
     if isinstance(expected, list):

@@ -1,0 +1,273 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__f78f9ab0_e043_8f
+    description: >
+      Tableau Custom SQL datasource for WishX Business Development /
+      Daily Stats - BD - V2 / Custom SQL Query (sweeper impressions).
+      Merchants enriched with country geography and MQS scorecard, LEFT
+      JOINed to weekly country-segmented impressions (with product true
+      tags) and weekly fact_trans_detail stats. Pre-aggregated merchants /
+      products_w_imps / impressions / gmv / refunds / orders / quantity
+      at merchant_region × country × category × subcategory × card_type ×
+      wss_tier × imp_dt (week).
+    config:
+      meta:
+        tableau:
+          project: WishX Business Development
+          workbook: Daily Stats - BD - V2
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b9b1a936-61b7-af53-a8f9-941fe4caf500,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/wishx_business_development/daily_stats_bd_v2/custom_sql_query_sweeper__f78f9ab0_e043_8f.json
+          physical_tables:
+            - analytics.true_tags_clean
+            - core_data.dim_all_countries
+            - supply.merchant_quality_score
+            - sweeper.new_daily_country_segmented_impressions
+            - wish.dim_all_merchants
+            - wish.dim_all_products
+            - wish.fact_trans_detail
+          hive_models:
+            - true_tags_clean
+            - dim_all_countries
+            - merchant_quality_score
+            - new_daily_country_segmented_impressions
+            - wish__dim_all_merchants
+            - dim_all_products
+            - fact_trans_detail
+        grain: >
+          One row per (merchant_region, country_code, category_name,
+          subcategory_name, card_type, wss_tier, imp_dt) after merch LEFT
+          JOIN weekly impressions LEFT JOIN weekly txn stats. Merchants
+          with no matching impressions appear with NULL imp/txn measure
+          columns (collapsed into NULL dimension buckets).
+        usage: >
+          Example group-by: metric_time__week (imp_dt), merchant_region,
+          country_code, category_name, subcategory_name, card_type,
+          wss_tier. Apply extract windows at query time (see
+          query_time_filters). merchants / products_w_imps are
+          pre-aggregated COUNT DISTINCT at the view grain — summing
+          across weeks or countries is sum-of-slice distincts, not
+          global distinct.
+        query_time_filters:
+          - "imp_dt >= date '2022-04-01' (catalog impressions: dt >= '2022-04-01' AND time >= 1640975400)"
+          - "imp_dt >= date '2022-04-01' (catalog transactions: order_time >= 1640975400 AND dt >= '2022-04-01')"
+        query_time_group_by:
+          - merchant_region
+          - country_code
+          - category_name
+          - subcategory_name
+          - card_type
+          - wss_tier
+          - imp_dt
+          - "Metric - Merchant Region parameter → pick gmv | impressions | refund_rate | quantity_sold | aov (Metric Selected)"
+        unbound_fields:
+          - >
+            Impression Rank (RANK(SUM(impressions), 'desc')) — window
+            rank over the queried result; not a MetricFlow metric.
+            Apply RANK at viz / query time over SUM(impressions).
+          - >
+            Net GMV Rank (RANK(Net GMV, 'desc')) — window rank; apply
+            at viz time over net_gmv.
+          - >
+            RPM Rank (RANK(RPM, 'desc'); catalog bound_formula
+            incorrectly says RANK(gmv)) — window rank; apply at viz
+            time over rpm.
+          - >
+            Metric Selected (CASE on Tableau parameter
+            [Metric - Merchant Region]) — query-time metric picker;
+            choose among gmv, impressions, refund_rate, quantity_sold,
+            aov.
+        parity_notes:
+          - "Extract windows on impressions (dt/time) and transactions (order_time/dt) left as query-time; filter metric_time/imp_dt >= 2022-04-01."
+          - "Baked-in population filters: order_approved_time is not null AND order_state NOT IN (0,4,10)."
+          - "imp_dt / txn_dt = date_trunc('week', cast(dt as date)); granularity week."
+          - "Hive sweeper wrapper exposes physical column \"count\" as impressions; SUM(impressions) replaces SUM(\"count\")."
+          - "MQS join has no datestr prune (matches view.sql) — multiple scorecard batches per merchant can fan out before DISTINCT."
+          - "merch LEFT JOIN imp LEFT JOIN txn preserved; unmatched merchants keep NULL imp/txn keys."
+          - "category_name / subcategory_name from true_tags_clean; merchant_id on impressions from dim_all_products."
+          - "merchants / products_w_imps are SUM of pre-aggregated COUNT DISTINCT — rollup ≠ global distinct."
+          - "Impression Rank / Net GMV Rank / RPM Rank / Metric Selected are query-time only (window / parameter)."
+          - "Net GMV Rank / RPM Rank catalog bound_formula strings say RANK(gmv) but Tableau formulas rank Net GMV / RPM — authored net_gmv / rpm metrics; ranks unbound."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_f78f9ab0_e043_8f
+    agg_time_dimension: imp_dt
+
+    columns:
+      - name: sweeper_bd_stats_id
+        description: >
+          Surrogate key merchant_region|country_code|category_name|
+          subcategory_name|card_type|wss_tier|imp_dt (empty-string
+          coalesced). Identifies one view-grain row.
+        entity:
+          type: primary
+          name: sweeper_bd_stats
+          description: >
+            One BD sweeper-stats row at merchant_region × country ×
+            category × subcategory × card_type × wss_tier × week.
+
+      - name: merchant_region
+        description: >
+          CN / US / BR / Europe / ROW from COALESCE(suspected_country,
+          merchant_country) and continent.
+        dimension:
+          type: categorical
+          label: Merchant Region
+
+      - name: country_code
+        description: Impression / shipping country code from the impressions side.
+        dimension:
+          type: categorical
+          label: Country Code
+
+      - name: category_name
+        description: Product category from analytics.true_tags_clean.
+        dimension:
+          type: categorical
+          label: Category Name
+
+      - name: subcategory_name
+        description: Product subcategory from analytics.true_tags_clean.
+        dimension:
+          type: categorical
+          label: Subcategory Name
+
+      - name: card_type
+        description: MQS card type from merchant_quality_score.
+        dimension:
+          type: categorical
+          label: Card Type
+
+      - name: wss_tier
+        description: Wish Seller Standard tier from merchant_quality_score.
+        dimension:
+          type: categorical
+          label: WSS Tier
+
+      - name: imp_dt
+        description: >
+          Week-start date from date_trunc('week', cast(impressions.dt as
+          date)). Default metric time; week grain.
+        granularity: week
+        dimension:
+          type: time
+          label: Imp Date
+
+      - name: merchants
+        description: >
+          Pre-aggregated COUNT DISTINCT merchant_id at the view grain.
+
+      - name: products_w_imps
+        description: >
+          Pre-aggregated COUNT DISTINCT cid (products with impressions)
+          at the view grain.
+
+      - name: impressions
+        description: Sum of weekly product×country impression counts.
+
+      - name: gmv
+        description: Sum of paid_amount from approved transactions.
+
+      - name: refunds
+        description: Sum of refund_amount from approved transactions.
+
+      - name: orders
+        description: Count of approved transaction line rows.
+
+      - name: quantity
+        description: Sum of quantity sold from approved transactions.
+
+    metrics:
+      - name: merchants
+        type: simple
+        label: "# of Merchants"
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT merchant_id at view grain.
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: merchants
+        fill_nulls_with: 0
+
+      - name: products_with_impressions
+        type: simple
+        label: Products With Impressions
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT cid at view grain.
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: products_w_imps
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: Sum of weekly impression counts.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of paid_amount (approved, non-cancelled states).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: refunds
+        type: simple
+        label: Refunds
+        description: Sum of refund_amount.
+        agg: sum
+        expr: refunds
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: Sum of approved transaction line-row counts.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: quantity_sold
+        type: simple
+        label: Quantity Sold
+        description: Sum of quantity sold.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: >
+          SUM(IFNULL(gmv,0)) - SUM(IFNULL(refunds,0)).
+        agg: sum
+        expr: "coalesce(gmv, 0) - coalesce(refunds, 0)"
+        fill_nulls_with: 0
+
+      - name: aov
+        type: ratio
+        label: AOV
+        description: SUM(gmv) / SUM(orders).
+        numerator: gmv
+        denominator: orders
+
+      - name: refund_rate
+        type: ratio
+        label: Refund Rate
+        description: SUM(refunds) / SUM(gmv).
+        numerator: refunds
+        denominator: gmv
+
+      - name: rpm
+        type: derived
+        label: RPM
+        description: >
+          SUM(IFNULL(gmv,0)) / (SUM(impressions) / 1000).
+        expr: "gmv * 1000.0 / nullif(impressions, 0)"
+        input_metrics:
+          - name: gmv
+          - name: impressions

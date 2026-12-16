@@ -1,0 +1,410 @@
+version: 2
+
+models:
+  - name: topline_w_breakdown_all_core_data__9764c46f_9a29_32
+    description: >
+      Wish EDIBF Performance Evaluation topline with region/locale
+      breakdown logical view (Tableau Custom SQL Query). Grain is one row
+      per (dt, region, locale) plus UNION ALL daily All/All rows.
+      Pre-aggregated DAU funnel (registered + guest), GMV, ATV, CTR, A2C
+      rates, conversion, and fraud-excluded GMV. Catalog extract window
+      dt >= '2023-04-01' is query-time only.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Wish EDIBF Performance Evaluation
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,94109019-0319-dd8b-261f-da3a138ceda9,PROD)
+          catalog: semantic_layer/prompts/src/tableau/merchandising/wish_edibf_performance_evaluation/topline_w_breakdown_all_core_data__9764c46f_9a29_32.json
+          physical_tables:
+            - core_data.dim_all_countries
+            - core_data.dim_locale_code
+            - core_data.fct_dau
+            - core_data.fct_dau_w_bots
+            - core_data.fct_transaction_variations
+            - wish.daily_commerce_product_metrics
+            - wish.fact_trans_detail
+            - wish.master_users
+          hive_models:
+            - dim_all_countries
+            - dim_locale_code
+            - fct_dau
+            - fct_dau_w_bots
+            - fct_transaction_variations
+            - daily_commerce_product_metrics
+            - fact_trans_detail
+            - master_users
+        usage: >
+          Filter metric_time / dt first for partition pruning. Example
+          group-by dimensions from this catalog: dt, region, locale,
+          month_of_year (label month), week_of_year (label week),
+          weekday_name (label weekday). Apply workbook lookback (e.g.
+          dt >= 2023-04-01) at query time. Rows include both
+          region/locale breakdown and region='All'/locale='All' —
+          filter to one slice to avoid double-counting. Prefer ratio
+          metrics (a2c_guest_agg, a2c_registered_user_agg, atv_agg,
+          conversion_agg, a2c_rate_guest, a2c_rate_registered,
+          conversion_rate, atv, ctr) over summing precomputed rate
+          columns when rolling up multiple days. For day-level CTR /
+          gmv_excl_fraud, prefer region='All' and locale='All' (those
+          measures fan out across breakdown rows). Calculation2 depends
+          on Tableau parameter EDIBF(before) — apply as a query-time
+          group-by / filter on dt, not materialized.
+        parity_notes: >
+          dt >= '2023-04-01' from view.sql is not baked in (query-time).
+          Guest funnel keeps user_type NOT IN ('Registered','Bot').
+          txn_gmv state IN (1,3,5) and refund_reason_category fraud
+          exclusions are kept as view-definition filters. Precomputed
+          a2c_rate_guest divides by dau (registered), while A2C Guest
+          Agg uses dau_guest — both modeled. Precomputed atv uses
+          round(gmv/transactions, 2); ratio atv/atv_agg are unrounded.
+          CTR and gmv_excl_fraud are day-grain only (join on dt) and
+          fan out across region/locale — same as Custom SQL. week_of_year
+          uses Trino ISO week (Monday-start); Tableau DATEPART('week')
+          may differ by week start. ORDER BY omitted (views unordered).
+          dim_locale_code joined without snapshot dt filter, matching
+          view.sql (wrapper notes multi-partition fan-out risk).
+          Calculation2 (EDIBF parameter set membership) is query-time
+          only — not materialized as a column.
+    semantic_model:
+      enabled: true
+      name: topline_w_breakdown_all_core_data_9764c46f_9a29_32
+    agg_time_dimension: dt
+    primary_entity: topline_breakdown_row
+
+    columns:
+      - name: dt
+        description: >
+          Calendar / partition day for the topline metrics row (date).
+          Shared join key across daily CTE rollups. Serves catalog fields
+          dt, dt (All), dt (before EDIBF), and dt (in EDIBF).
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: region
+        description: >
+          Shipping / country region from dim_all_countries, or 'All' for
+          the no-breakdown daily rollup.
+        dimension:
+          type: categorical
+          label: region
+
+      - name: locale
+        description: >
+          Locale label from dim_locale_code, or 'All' for the
+          no-breakdown daily rollup.
+        dimension:
+          type: categorical
+          label: locale
+
+      - name: week_of_year
+        description: >
+          Trino week(dt) / ISO week-of-year number. Maps Tableau week
+          (DATEPART week). Not named `week` (MetricFlow reserved grain).
+        dimension:
+          type: categorical
+          label: week
+
+      - name: month_of_year
+        description: >
+          Calendar month number 1–12 from month(dt). Maps Tableau month
+          (DATEPART month). Not named `month` (MetricFlow reserved grain).
+        dimension:
+          type: categorical
+          label: month
+
+      - name: weekday_name
+        description: >
+          Weekday English name from date_format(dt, '%W'). Maps Tableau
+          weekday (DATENAME weekday).
+        dimension:
+          type: categorical
+          label: weekday
+
+      - name: ctr
+        description: >
+          Precomputed daily CTR = sum(product_views) / sum(impressions)
+          at day grain (fans out across region/locale). Prefer ratio
+          metric ctr with region='All'/locale='All' for rollups.
+
+      - name: dau
+        description: >
+          Daily distinct registered active users from fct_dau at
+          (dt, region, locale) or All. Pre-aggregated COUNT DISTINCT.
+
+      - name: dau_guest
+        description: >
+          Daily distinct guest (non-Registered, non-Bot) users from
+          fct_dau_w_bots at (dt, region, locale) or All.
+
+      - name: daily_a2c_users_guest
+        description: >
+          Daily distinct guest users with num_a2c_actions > 0. Component
+          for a2c_guest_agg / a2c_rate_guest.
+
+      - name: a2c_rate_guest
+        description: >
+          Precomputed daily_a2c_users_guest / dau (registered DAU). Prefer
+          ratio metrics for multi-day rollups.
+
+      - name: daily_a2c_users
+        description: >
+          Daily distinct registered users with num_a2c_actions > 0.
+          Component for a2c_registered_user_agg / a2c_rate_registered.
+
+      - name: a2c_rate_registered
+        description: >
+          Precomputed daily_a2c_users / dau. Prefer ratio metrics for
+          multi-day rollups.
+
+      - name: daily_buyers
+        description: >
+          Daily distinct purchasing users from fct_transaction_variations.
+          Component for conversion_agg / conversion_rate.
+
+      - name: conversion_rate
+        description: >
+          Precomputed daily_buyers / dau. Prefer ratio metrics for
+          multi-day rollups.
+
+      - name: transactions
+        description: >
+          Daily distinct transaction_id count. Component for atv / atv_agg.
+
+      - name: atv
+        description: >
+          Precomputed daily average transaction value =
+          round(gmv / transactions, 2). Prefer ratio atv / atv_agg for
+          multi-day rollups (unrounded).
+
+      - name: gmv
+        description: >
+          Daily rounded sum of gmv_variation from
+          fct_transaction_variations at the row grain.
+
+      - name: gmv_excl_fraud
+        description: >
+          Daily sum of fact_trans_detail.gmv for state in (1,3,5) with
+          fraud refund_reason_category values excluded (or NULL). Day
+          grain only — fans out across region/locale.
+
+      - name: daily_click_users
+        description: >
+          Daily distinct registered users with num_clicks > 0 (from
+          funnel CTE; not a catalog measure).
+
+      - name: daily_click_users_guest
+        description: >
+          Daily distinct guest users with num_clicks > 0 (from guest
+          funnel CTE; not a catalog measure).
+
+      - name: product_views
+        description: >
+          Daily sum of product_views (day grain; fans out across
+          region/locale). Component for ctr.
+
+      - name: impressions
+        description: >
+          Daily sum of impressions (day grain; fans out across
+          region/locale). Component for ctr.
+
+    metrics:
+      - name: dau
+        type: simple
+        label: dau
+        description: >
+          Sum of daily distinct registered active-user counts. Overcounts
+          users active on multiple days when rolled up.
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: dau_guest
+        type: simple
+        label: dau_guest
+        description: >
+          Sum of daily distinct guest active-user counts. Overcounts
+          multi-day activity when rolled up.
+        agg: sum
+        expr: dau_guest
+        fill_nulls_with: 0
+
+      - name: daily_a2c_users
+        type: simple
+        label: daily_a2c_users
+        description: >
+          Sum of daily distinct registered A2C-user counts. Supporting
+          metric for a2c_registered_user_agg / a2c_rate_registered.
+        agg: sum
+        expr: daily_a2c_users
+        fill_nulls_with: 0
+
+      - name: daily_a2c_users_guest
+        type: simple
+        label: daily_a2c_users_guest
+        description: >
+          Sum of daily distinct guest A2C-user counts. Supporting metric
+          for a2c_guest_agg / a2c_rate_guest.
+        agg: sum
+        expr: daily_a2c_users_guest
+        fill_nulls_with: 0
+
+      - name: daily_buyers
+        type: simple
+        label: daily_buyers
+        description: >
+          Sum of daily distinct buyer counts. Supporting metric for
+          conversion_agg / conversion_rate.
+        agg: sum
+        expr: daily_buyers
+        fill_nulls_with: 0
+
+      - name: transactions
+        type: simple
+        label: transactions
+        description: >
+          Sum of daily distinct transaction counts. Supporting metric
+          for atv / atv_agg.
+        agg: sum
+        expr: transactions
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of daily rounded GMV (sum of gmv_variation at row grain).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: gmv_excl_fraud
+        type: simple
+        label: gmv_excl_fraud
+        description: >
+          Sum of daily fraud-excluded GMV from fact_trans_detail. Day
+          grain fans out across region/locale — prefer All/All.
+        agg: sum
+        expr: gmv_excl_fraud
+        fill_nulls_with: 0
+
+      - name: product_views
+        type: simple
+        label: Product Views
+        description: >
+          Sum of daily product_views. Supporting metric for ctr. Day
+          grain fans out across region/locale — prefer All/All.
+        agg: sum
+        expr: product_views
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: >
+          Sum of daily impressions. Supporting metric for ctr. Day grain
+          fans out across region/locale — prefer All/All.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: start_date
+        type: simple
+        label: start date
+        description: >
+          MIN(dt) over the query window (catalog start date).
+        agg: min
+        expr: dt
+
+      - name: end_date
+        type: simple
+        label: end date
+        description: >
+          MAX(dt) over the query window (catalog end date).
+        agg: max
+        expr: dt
+
+      - name: a2c_guest_agg
+        type: ratio
+        label: A2C Guest Agg
+        description: >
+          SUM(daily_a2c_users_guest) / SUM(dau_guest). Weighted across
+          days when rolled up.
+        numerator: daily_a2c_users_guest
+        denominator: dau_guest
+
+      - name: a2c_registered_user_agg
+        type: ratio
+        label: A2C Registered User Agg
+        description: >
+          SUM(daily_a2c_users) / SUM(dau). Weighted across days when
+          rolled up.
+        numerator: daily_a2c_users
+        denominator: dau
+
+      - name: atv_agg
+        type: ratio
+        label: ATV Agg
+        description: >
+          SUM(gmv) / SUM(transactions). Unrounded relative to daily
+          round(gmv/transactions, 2) in view.sql.
+        numerator: gmv
+        denominator: transactions
+
+      - name: conversion_agg
+        type: ratio
+        label: Conversion Agg
+        description: >
+          SUM(daily_buyers) / SUM(dau). Weighted across days when
+          rolled up.
+        numerator: daily_buyers
+        denominator: dau
+
+      - name: a2c_rate_guest
+        type: ratio
+        label: a2c_rate_guest
+        description: >
+          daily_a2c_users_guest / dau (matches view.sql precomputed
+          column denominator — registered DAU, not dau_guest).
+        numerator: daily_a2c_users_guest
+        denominator: dau
+
+      - name: a2c_rate_registered
+        type: ratio
+        label: a2c_rate_registered
+        description: >
+          daily_a2c_users / dau (registered users only). Same definition
+          as a2c_registered_user_agg.
+        numerator: daily_a2c_users
+        denominator: dau
+
+      - name: atv
+        type: ratio
+        label: atv
+        description: >
+          gmv / transactions. Unrounded relative to daily
+          round(gmv/transactions, 2) in view.sql. Same definition as
+          atv_agg.
+        numerator: gmv
+        denominator: transactions
+
+      - name: conversion_rate
+        type: ratio
+        label: conversion_rate
+        description: >
+          daily_buyers / dau. Same definition as conversion_agg.
+        numerator: daily_buyers
+        denominator: dau
+
+      - name: ctr
+        type: ratio
+        label: ctr
+        description: >
+          product_views / impressions. Day-grain components fan out
+          across region/locale — prefer region='All' and locale='All'.
+        numerator: product_views
+        denominator: impressions

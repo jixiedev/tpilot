@@ -1,0 +1,457 @@
+version: 2
+
+models:
+  - name: simple_topline__7a27de8d_cb16_51
+    description: >
+      logistic - roko simple topline logical view (Growth DS /
+      logistic - roko / Custom SQL Query). One row per payment-received
+      day with marketplace revenue, WishPost P&L, ProductBoost revenue,
+      ad spend, GMV, buyers, estimated marketplace revenue after variable
+      cost, and 60-day repurchase rate. Pre-aggregated daily grain matches
+      catalog view.sql so MetricFlow SUM of measure columns matches
+      Tableau rollups.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: logistic - roko
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,82a5a974-2ba0-e4f9-55d2-22aa8aa00c62,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/logistic_roko/simple_topline__7a27de8d_cb16_51.json
+          physical_tables:
+            - ads.country_spend
+            - bi.order_level
+            - bi.repurchase_60
+            - productboost_mkl.dashboard_pb_revenue_by_day
+          hive_models:
+            - country_spend
+            - order_level
+            - repurchase_60
+            - dashboard_pb_revenue_by_day
+        timezone: America/Los_Angeles
+        grain: >
+          One row per payment-received calendar day (dt) after LEFT JOINing
+          daily commerce aggregates (from order_level), ProductBoost
+          revenue, snapshot-deduped ad spend, and average 60-day repurchase
+          rate. Commerce is the driving spine.
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          dt / spend_day >= date '2023-01-01' on every CTE). Example
+          group-by: dt, wp_maturity. Cost - Marketplace (estimated) depends
+          on Tableau parameter [Marketplace Cost GMV Multiplier] — pass the
+          multiplier at query time; at the workbook default 0.033 it equals
+          -sum(daily_variable_cost). Summing pre-aggregated measure columns
+          matches Tableau SUM([measure]) rollups.
+        query_time_filters:
+          - "dt >= date '2023-01-01' (Tableau extract / inception window on commerce, pb, repurchase CTEs; omitted from view SQL)"
+          - "spend_day >= date '2023-01-01' (same window on country_spend dedupe CTE; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - wp_maturity
+        query_time_parameters:
+          - >
+            Marketplace Cost GMV Multiplier — used by Cost - Marketplace
+            (estimated) as -sum(gmv * multiplier). Not materialized; when
+            multiplier = 0.033 (view.sql hardcode for daily_variable_cost)
+            use -sum(daily_variable_cost) / metric cost_marketplace_estimated_033.
+        parity_notes:
+          - >
+            Omitted extract windows dt / spend_day >= '2023-01-01' as
+            query-time filters on all fact CTEs.
+          - >
+            Commented wishpost_data_mature = 1 filter in view.sql is not
+            applied (matches Custom SQL as published).
+          - >
+            country_spend remaps: spend_day for date_str, load_dt for
+            logger dt, spend_amount (double) for spend in max_by —
+            same pattern as other Tableau country_spend models.
+          - >
+            Joins are LEFT from commerce spine on dt; days without PB /
+            spend / repurchase keep null measure columns on those sides.
+          - >
+            wishpost_costs / wishpost_sales are positive USD amounts;
+            wishpost_profit in view.sql is sales - costs. Tableau formula
+            Wishpost Profit = Revenue - Wishpost + Cost - Wishpost equals
+            sales + (-costs). Catalog bound_formula wrote
+            wishpost_sales + wishpost_costs without the Cost sign —
+            metrics follow the Tableau formula / view.sql profit column.
+          - >
+            Likewise Immature / Mature Holistic Result formulas add
+            Cost - Ad Spend (-sum(spend)); metrics use cost_ad_spend.
+            Catalog bound_formula wrote + spend without negation.
+          - >
+            retained_buyers_60 and wp_maturity are SELECT expressions for
+            Tableau calculated fields (not in view.sql column list) so
+            SUM(rate * buyers) and FIXED MAX(dt) maturity match at query
+            time. wp_maturity uses max(dt) over the full view result; viz
+            filters that shrink MAX(dt) in Tableau FIXED LOD may diverge.
+          - >
+            repurchase_1_60 is a daily average rate (sum / count(*) on
+            repurchase_60). SUM across days matches Tableau SUM of the
+            pre-aggregated column, not a buyer-weighted overall rate.
+          - >
+            buyers is daily COUNT DISTINCT user_id; SUM across days is
+            sum-of-daily-distinct (not distinct across the range).
+          - >
+            Cost - Marketplace (estimated) is parameter-driven and not a
+            primary metric; cost_marketplace_estimated_033 approximates
+            the default multiplier 0.033 via -sum(daily_variable_cost).
+    semantic_model:
+      enabled: true
+      name: simple_topline_7a27de8d_cb16_51
+    agg_time_dimension: dt
+    primary_entity: simple_topline_day
+
+    columns:
+      - name: dt
+        description: >
+          Payment-received calendar day from bi.order_level (cast to date
+          in the Hive wrapper). Day grain. Spine of the daily topline join.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: wp_maturity
+        description: >
+          WishPost maturity flag from Tableau WP Maturity: TRUE when
+          dt <= max(dt) over the view minus 21 days (FIXED LOD), else
+          FALSE. Aligns with the ~21-day WishPost maturity convention.
+        dimension:
+          type: categorical
+          label: WP Maturity
+
+      - name: pb_rev
+        description: >
+          Pre-aggregated round(sum(revenue), 0) ProductBoost merchant ad
+          spend / revenue for this day from dashboard_pb_revenue_by_day.
+
+      - name: mkpl_revenue
+        description: >
+          Pre-aggregated sum(mkpl_revenue) marketplace revenue for this
+          payment-received day from order_level.
+
+      - name: wishpost_sales
+        description: >
+          Pre-aggregated sum(wishpost_sales_usd) WishPost logistics sales
+          USD for this day.
+
+      - name: wishpost_costs
+        description: >
+          Pre-aggregated sum(wishpost_costs_usd) WishPost logistics costs
+          USD for this day (positive cost amounts).
+
+      - name: wishpost_profit
+        description: >
+          Pre-aggregated wishpost_sales_usd - wishpost_costs_usd for this
+          day (view.sql wishpost_profit).
+
+      - name: daily_variable_cost
+        description: >
+          Pre-aggregated sum(gmv) * 0.033 estimated marketplace variable
+          cost for this day (hardcoded multiplier from view.sql).
+
+      - name: est_mkpl_revenue_after_variable_cost
+        description: >
+          Pre-aggregated sum(mkpl_revenue) - sum(gmv) * 0.033 for this day.
+
+      - name: spend
+        description: >
+          Pre-aggregated round(sum(spend), 0) after max_by(spend, dt)
+          snapshot dedupe of country_spend at (date_str, country,
+          install_or_engage, network), then summed to day.
+
+      - name: gmv
+        description: >
+          Pre-aggregated sum(gmv) commerce GMV for this payment-received day.
+
+      - name: buyers
+        description: >
+          Pre-aggregated count(distinct user_id) buyers for this day.
+
+      - name: repurchase_1_60
+        description: >
+          Pre-aggregated daily average of repurchase_1_60
+          (1.00 * sum(repurchase_1_60) / count(*)) from repurchase_60.
+
+      - name: retained_buyers_60
+        description: >
+          Daily product repurchase_1_60 * buyers for Tableau
+          "60 Day Retained Buyers"; SUM across days = sum of daily products.
+
+    metrics:
+      - name: pb_rev
+        type: simple
+        label: pb_rev
+        description: >
+          Sum of daily ProductBoost revenue at view grain.
+        agg: sum
+        expr: pb_rev
+        fill_nulls_with: 0
+
+      - name: mkpl_revenue
+        type: simple
+        label: mkpl_revenue
+        description: >
+          Sum of daily marketplace revenue at view grain.
+        agg: sum
+        expr: mkpl_revenue
+        fill_nulls_with: 0
+
+      - name: wishpost_sales
+        type: simple
+        label: wishpost_sales
+        description: >
+          Sum of daily WishPost sales USD at view grain.
+        agg: sum
+        expr: wishpost_sales
+        fill_nulls_with: 0
+
+      - name: wishpost_costs
+        type: simple
+        label: wishpost_costs
+        description: >
+          Sum of daily WishPost costs USD (positive) at view grain.
+        agg: sum
+        expr: wishpost_costs
+        fill_nulls_with: 0
+
+      - name: wishpost_profit
+        type: simple
+        label: wishpost_profit
+        description: >
+          Sum of daily WishPost profit (sales - costs) at view grain.
+        agg: sum
+        expr: wishpost_profit
+        fill_nulls_with: 0
+
+      - name: daily_variable_cost
+        type: simple
+        label: daily_variable_cost
+        description: >
+          Sum of daily estimated marketplace variable cost (gmv * 0.033).
+        agg: sum
+        expr: daily_variable_cost
+        fill_nulls_with: 0
+
+      - name: est_mkpl_revenue_after_variable_cost
+        type: simple
+        label: est_mkpl_revenue_after_variable_cost
+        description: >
+          Sum of daily marketplace revenue after variable cost.
+        agg: sum
+        expr: est_mkpl_revenue_after_variable_cost
+        fill_nulls_with: 0
+
+      - name: spend
+        type: simple
+        label: spend
+        description: >
+          Sum of daily snapshot-deduped ad spend at view grain.
+        agg: sum
+        expr: spend
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of daily commerce GMV at view grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: buyers
+        type: simple
+        label: buyers
+        description: >
+          Sum of daily distinct-buyer counts at view grain (sum of
+          daily COUNT DISTINCT, not distinct across the range).
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: repurchase_1_60
+        type: simple
+        label: repurchase_1_60
+        description: >
+          Sum of daily average 60-day repurchase rates at view grain.
+        agg: sum
+        expr: repurchase_1_60
+        fill_nulls_with: 0
+
+      - name: retained_buyers_60
+        type: simple
+        label: 60 Day Retained Buyers
+        description: >
+          Sum of daily (repurchase_1_60 * buyers). Matches Tableau
+          bound_formula repurchase_1_60 * buyers at daily grain with
+          correct product-then-sum rollup.
+        agg: sum
+        expr: retained_buyers_60
+        fill_nulls_with: 0
+
+      - name: cost_ad_spend
+        type: simple
+        label: Cost - Ad Spend
+        description: >
+          -sum(spend). Tableau Cost - Ad Spend.
+        agg: sum
+        expr: -1.0 * spend
+        fill_nulls_with: 0
+
+      - name: cost_wishpost
+        type: simple
+        label: Cost - Wishpost
+        description: >
+          -sum(wishpost_costs). Tableau Cost - Wishpost.
+        agg: sum
+        expr: -1.0 * wishpost_costs
+        fill_nulls_with: 0
+
+      - name: cost_marketplace_estimated_033
+        type: simple
+        label: Cost - Marketplace (estimated)
+        description: >
+          Approximation of Tableau Cost - Marketplace (estimated) when
+          [Marketplace Cost GMV Multiplier] = 0.033:
+          -sum(gmv * 0.033) = -sum(daily_variable_cost). Parameterized
+          multipliers other than 0.033 are query-time only.
+        agg: sum
+        expr: -1.0 * daily_variable_cost
+        fill_nulls_with: 0
+
+      - name: revenue_marketplace
+        type: simple
+        label: Revenue - Marketplace
+        description: >
+          sum(mkpl_revenue). Same underlying column as mkpl_revenue.
+        agg: sum
+        expr: mkpl_revenue
+        fill_nulls_with: 0
+
+      - name: revenue_pb
+        type: simple
+        label: Revenue - PB
+        description: >
+          sum(pb_rev). Same underlying column as pb_rev.
+        agg: sum
+        expr: pb_rev
+        fill_nulls_with: 0
+
+      - name: revenue_wishpost
+        type: simple
+        label: Revenue - Wishpost
+        description: >
+          SUM(wishpost_sales).
+        agg: sum
+        expr: wishpost_sales
+        fill_nulls_with: 0
+
+      - name: revenue_wishpost_copy
+        type: simple
+        label: Revenue - Wishpost (copy)
+        description: >
+          sum(wishpost_sales) — catalog duplicate of Revenue - Wishpost.
+        agg: sum
+        expr: wishpost_sales
+        fill_nulls_with: 0
+
+      - name: sum_gmv
+        type: simple
+        label: Sum GMV
+        description: >
+          sum(gmv). Same underlying column as gmv.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: marketplace_revenue_after_variable_cost
+        type: simple
+        label: Marketplace Revenue After Variable Cost
+        description: >
+          sum(est_mkpl_revenue_after_variable_cost).
+        agg: sum
+        expr: est_mkpl_revenue_after_variable_cost
+        fill_nulls_with: 0
+
+      - name: wishpost_profit_calc
+        type: derived
+        label: Wishpost Profit
+        description: >
+          Tableau Wishpost Profit = Revenue - Wishpost + Cost - Wishpost
+          = sum(wishpost_sales) + (-sum(wishpost_costs)). Equals
+          sum(wishpost_profit) from view.sql.
+        expr: wishpost_sales + cost_wishpost
+        input_metrics:
+          - name: wishpost_sales
+          - name: cost_wishpost
+
+      - name: total_revenue
+        type: derived
+        label: Total Revenue
+        description: >
+          Revenue - Marketplace + Revenue - PB + Wishpost Profit
+          = mkpl_revenue + pb_rev + wishpost_profit.
+        expr: mkpl_revenue + pb_rev + wishpost_profit
+        input_metrics:
+          - name: mkpl_revenue
+          - name: pb_rev
+          - name: wishpost_profit
+
+      - name: marketplace_plus_pb_revenue
+        type: derived
+        label: Marketplace Plus PB Revenue
+        description: >
+          Revenue - PB + Revenue - Marketplace = pb_rev + mkpl_revenue.
+        expr: pb_rev + mkpl_revenue
+        input_metrics:
+          - name: pb_rev
+          - name: mkpl_revenue
+
+      - name: est_take_rate
+        type: ratio
+        label: Est. Take Rate
+        description: >
+          Revenue - Marketplace / Sum GMV = sum(mkpl_revenue) / sum(gmv).
+        numerator: mkpl_revenue
+        denominator: gmv
+
+      - name: ad_spend_revenue
+        type: derived
+        label: Ad Spend / Revenue
+        description: >
+          abs(Cost - Ad Spend) / Total Revenue. With non-negative spend,
+          equals sum(spend) / (mkpl_revenue + pb_rev + wishpost_profit).
+        expr: spend / nullif(mkpl_revenue + pb_rev + wishpost_profit, 0)
+        input_metrics:
+          - name: spend
+          - name: mkpl_revenue
+          - name: pb_rev
+          - name: wishpost_profit
+
+      - name: immature_holistic_result
+        type: derived
+        label: Immature Holistic Result
+        description: >
+          Marketplace Revenue After Variable Cost + Revenue - PB +
+          Cost - Ad Spend = est + pb_rev + (-spend).
+        expr: est_mkpl_revenue_after_variable_cost + pb_rev + cost_ad_spend
+        input_metrics:
+          - name: est_mkpl_revenue_after_variable_cost
+          - name: pb_rev
+          - name: cost_ad_spend
+
+      - name: mature_holistic_result
+        type: derived
+        label: Mature Holistic Result
+        description: >
+          Wishpost Profit + Marketplace Revenue After Variable Cost +
+          Revenue - PB + Cost - Ad Spend.
+        expr: wishpost_profit + est_mkpl_revenue_after_variable_cost + pb_rev + cost_ad_spend
+        input_metrics:
+          - name: wishpost_profit
+          - name: est_mkpl_revenue_after_variable_cost
+          - name: pb_rev
+          - name: cost_ad_spend

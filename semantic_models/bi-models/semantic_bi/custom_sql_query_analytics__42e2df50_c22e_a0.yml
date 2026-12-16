@@ -1,0 +1,741 @@
+version: 2
+
+models:
+  - name: custom_sql_query_analytics__42e2df50_c22e_a0
+    description: >
+      Daily revenue grow-booking Custom SQL for Tableau Revenue /
+      DailyRevenueGrowBooking_Tahoe / custom_sql_query. Logical view over
+      analytics.daily_rev_tahoe LEFT JOINed to
+      core_data.dim_currency_conversion_rate (Pacific day × currency FX),
+      keeping commerce-line grain so MetricFlow SUM of booking / cancel /
+      tax / cost measures by the catalog dimensions reproduces the Custom
+      SQL aggregates, including localized_gmv.
+    config:
+      meta:
+        tableau:
+          project: Revenue
+          workbook: DailyRevenueGrowBooking_Tahoe
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b00dc228-06d0-52a8-fb11-ca25fb396d67,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/revenue/dailyrevenuegrowbooking_tahoe/custom_sql_query_analytics__42e2df50_c22e_a0.json
+          physical_tables:
+            - analytics.daily_rev_tahoe
+            - core_data.dim_currency_conversion_rate
+          hive_models:
+            - daily_rev_tahoe
+            - dim_currency_conversion_rate
+        timezone: America/Los_Angeles
+        grain: >
+          One row per analytics.daily_rev_tahoe commerce line
+          (transaction_id × order_id × variation_id) after DISTINCT, enriched
+          with at most one FX rate from dim_currency_conversion_rate on
+          (currency, ObjectId-derived Pacific transaction day). Catalog
+          view.sql grain is one row per the 23 dimension expressions with
+          SUM measures.
+        usage: >
+          Group by metric_time__day (order_approved_time) plus catalog
+          dimensions (phantom_store_mids, is_bnpl, payment_method,
+          transaction_time, currency, is_wish_express, is_free_gift,
+          original_category, updated_category, is_eea, merchant_country,
+          transaction_state, country_code, country_state, merchant_currency,
+          wish_owned, is_blue_fusion, ship_ind, cancelretry_ind,
+          shopify_none, order_approved_month). Apply dt >= date '2022-08-01'
+          and Tableau DateRange on order_approved_time as query-time filters.
+        query_time_filters:
+          - "dt >= date '2022-08-01' (view.sql extract window on daily_rev_tahoe.dt)"
+          - "DateRange: order_approved_time between Tableau parameters [Start Order_Approved_date] and [End_Order_approved_Date] (not materialized)"
+        query_time_group_by:
+          - order_approved_time
+          - order_approved_month
+          - order_approved_year_month
+          - transaction_time
+          - phantom_store_mids
+          - is_bnpl
+          - payment_method
+          - currency
+          - is_wish_express
+          - is_free_gift
+          - original_category
+          - updated_category
+          - is_eea
+          - merchant_country
+          - transaction_state
+          - country_code
+          - country_state
+          - merchant_currency
+          - wish_owned
+          - is_blue_fusion
+          - ship_ind
+          - cancelretry_ind
+          - shopify_none
+        parity_notes:
+          - "Omitted view.sql GROUP BY / SUM; finer commerce-line grain for MetricFlow rollup."
+          - "Omitted dt >= '2022-08-01' from SQL (extract window → query-time)."
+          - "DateRange / Start|End Order_Approved_date Tableau parameters → query-time only."
+          - "Preserved DISTINCT on daily_rev_tahoe before FX join (view.sql select distinct *)."
+          - "LEFT JOIN FX on currency + ObjectId-derived Pacific day of transaction_id; unmatched → null localized_gmv contribution."
+          - "order_approved_time / transaction_time cast to date (view outputs YYYY-MM-DD strings); granularity day."
+          - "order_approved_month kept as YYYY-MM varchar categorical (matches view date_format %Y-%m)."
+          - "order_approved_year_month implements Tableau DATEPART year*100+month calc (order_approved_time Month/Year)."
+          - "is_eea from Hive wrapper (source is_EEA); label is_EEA."
+          - "refunded_time / ship_ind are empty-string constants; is_blue_fusion is constant 'na' (matches view.sql)."
+          - "wish_express_amt / chinapost_subsidy_updated are constant 0 (matches SUM(0))."
+          - "paid_merchant and payment_in_usd both map to paid_merchant_usd (view aliases both SUM(paid_merchant_usd))."
+          - "country_code, country_state hierarchy field (role null) not modeled separately."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_analytics_42e2df50_c22e_a0
+    agg_time_dimension: order_approved_time
+
+    columns:
+      - name: daily_rev_line_id
+        description: >
+          Surrogate primary key from daily_rev_tahoe
+          (transaction_id|order_id|variation_id).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: daily_rev_grow_booking_line
+          description: >
+            One approved commerce line enriched with optional FX rate for
+            localized_gmv.
+
+      - name: order_approved_time
+        description: >
+          Order-approved calendar day in America/Los_Angeles from
+          date_format(from_unixtime(order_approved_time, 'America/Los_Angeles'),
+          '%Y-%m-%d'). Default metric time; day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: order_approved_time
+
+      - name: transaction_time
+        description: >
+          Transaction calendar day in America/Los_Angeles from
+          date_format(from_unixtime(transaction_time, 'America/Los_Angeles'),
+          '%Y-%m-%d'). Day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: transaction_time
+
+      - name: order_approved_month
+        description: >
+          Order-approved year-month string (YYYY-MM) in America/Los_Angeles
+          matching view.sql date_format(..., '%Y-%m').
+        dimension:
+          type: categorical
+          label: order_approved_month
+
+      - name: order_approved_year_month
+        description: >
+          Tableau calculated year*100+month of order_approved_time
+          (order_approved_time Month / Year).
+        dimension:
+          type: categorical
+          label: order_approved_time (Month / Year)
+
+      - name: dt
+        description: >
+          Partition date on analytics.daily_rev_tahoe. Query-time filter for
+          extract window / pruning (view.sql dt >= '2022-08-01').
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: phantom_store_mids
+        description: >
+          'True' when merchant_id is in the phantom-store MID list; else null.
+        dimension:
+          type: categorical
+          label: phantom_store_mids
+
+      - name: is_bnpl
+        description: Buy-now-pay-later flag from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: is_bnpl
+
+      - name: payment_method
+        description: Payment method from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: payment_method
+
+      - name: refunded_time
+        description: >
+          Constant empty string in view.sql (not a real refund timestamp).
+        dimension:
+          type: categorical
+          label: refunded_time
+
+      - name: currency
+        description: Buyer / checkout currency from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: currency
+
+      - name: is_wish_express
+        description: Wish Express flag from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: is_wish_express
+
+      - name: is_free_gift
+        description: Free-gift flag from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: is_free_gift
+
+      - name: original_category
+        description: Original revenue category from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: original_category
+
+      - name: updated_category
+        description: Updated revenue category from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: updated_category
+
+      - name: is_eea
+        description: EEA flag from daily_rev_tahoe (source is_EEA).
+        dimension:
+          type: categorical
+          label: is_EEA
+
+      - name: merchant_country
+        description: Merchant country from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: merchant_country
+
+      - name: transaction_state
+        description: >
+          Mapped transaction_state: 1 APPROVED, 3 SHIPPED, 5 REFUNDED,
+          12 REQUIRE_REVIEW, else N/A.
+        dimension:
+          type: categorical
+          label: transaction_state
+
+      - name: country_code
+        description: Buyer country code from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: country_state
+        description: >
+          US state when country_code = 'US'; else empty string (matches view).
+        dimension:
+          type: categorical
+          label: country_state
+
+      - name: merchant_currency
+        description: merchant_source_currency aliased as merchant_currency.
+        dimension:
+          type: categorical
+          label: merchant_currency
+
+      - name: wish_owned
+        description: >
+          'DFF' for listed DFF merchant_ids; else is_wish_owned from
+          daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: wish_owned
+
+      - name: is_blue_fusion
+        description: Constant 'na' in view.sql.
+        dimension:
+          type: categorical
+          label: is_blue_fusion
+
+      - name: ship_ind
+        description: Constant empty string in view.sql.
+        dimension:
+          type: categorical
+          label: ship_ind
+
+      - name: cancelretry_ind
+        description: Cancel-retry indicator from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: cancelretry_ind
+
+      - name: shopify_none
+        description: Shopify-none flag from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: shopify_none
+
+      - name: quantity
+        description: Line quantity (pre-aggregation). MetricFlow sum reproduces view SUM(quantity).
+      - name: canceledorders
+        description: 1 when is_cancelled is not null else 0 (line grain).
+      - name: price_before_promotions
+        description: Price before promotions (line grain).
+      - name: shipping_before_promotions
+        description: Shipping before promotions (line grain).
+      - name: initialprice
+        description: coalesce(price,0)+coalesce(shipping,0) at line grain.
+      - name: flat_rate_shipping
+        description: Flat-rate shipping (line grain).
+      - name: canceledinitialprice
+        description: Canceled initial price contribution (line grain).
+      - name: net_amount
+        description: Net amount (line grain).
+      - name: wishcash_usage
+        description: Wish Cash usage (line grain).
+      - name: cancelednetamount
+        description: Canceled net_amount contribution (line grain).
+      - name: refund_amount
+        description: Refund amount (line grain).
+      - name: canceledrefundamount
+        description: Canceled refund_amount contribution (line grain).
+      - name: paid_merchant
+        description: paid_merchant_usd aliased paid_merchant (line grain).
+      - name: merchant_cost
+        description: Merchant cost (line grain).
+      - name: merchant_shipping_cost
+        description: Merchant shipping cost (line grain).
+      - name: merchant_eat_cost_amount
+        description: merchant_eat_cost_amount_usd aliased (line grain).
+      - name: comm_rev
+        description: net - paid_merchant - merchant_eat at line grain.
+      - name: canceledpaidmerchant
+        description: Canceled paid_merchant contribution (line grain).
+      - name: canceledmerchant_cost
+        description: Canceled merchant_cost contribution (line grain).
+      - name: canceledmerchant_shipping_cost
+        description: Canceled merchant_shipping_cost contribution (line grain).
+      - name: canceledmerchanteatcost
+        description: Canceled merchant eat cost contribution (line grain).
+      - name: canceledcomm_rev
+        description: Canceled commission revenue contribution (line grain).
+      - name: discounts
+        description: discount_amount aliased discounts (line grain).
+      - name: giftcard
+        description: giftcard_amount aliased giftcard (line grain).
+      - name: tax_amount
+        description: Tax amount (line grain).
+      - name: tax_cost
+        description: Tax cost (line grain).
+      - name: tax_fee
+        description: Tax fee (line grain).
+      - name: revenue
+        description: price+shipping-paid_merchant-merchant_eat at line grain.
+      - name: payment_in_usd
+        description: paid_merchant_usd aliased payment_in_usd (line grain).
+      - name: merchant_tax_paid_usd
+        description: Merchant tax paid USD (line grain).
+      - name: merchant_tax_merch_eat_usd
+        description: Merchant tax merch-eat USD (line grain).
+      - name: merchant_tax_paid_local
+        description: localized_merchant_tax_paid aliased (line grain).
+      - name: merchant_tax_merch_eat_local
+        description: localized_merchant_tax_merch_eat aliased (line grain).
+      - name: payment_in_local
+        description: paid_merchant_usd when merchant currency != USD else 0.
+      - name: merchant_eat_cost_in_local
+        description: merchant_eat_cost_amount_usd when currency != USD else 0.
+      - name: merchant_eat_cost_in_usd
+        description: merchant_eat_cost_amount_usd aliased (line grain).
+      - name: wish_express_amt
+        description: Constant 0 (view SUM(0)).
+      - name: full_cost_no_rebate
+        description: merchant_cost + merchant_shipping_cost at line grain.
+      - name: full_cost_no_rebate_local
+        description: Localized or USD full cost depending on merchant currency.
+      - name: chinapost_subsidy_updated
+        description: Constant 0 (view SUM(0)).
+      - name: orig_full_cost_no_rebate
+        description: original_full_cost_no_rebate_usd aliased (line grain).
+      - name: orig_localized_full_cost_no_rebate
+        description: localized_original_full_cost_no_rebate aliased (line grain).
+      - name: localized_full_cost_no_rebate
+        description: localized merchant cost + shipping at line grain.
+      - name: localized_gmv
+        description: >
+          (price+shipping+flat_rate+tax) * c_conversion_rate from FX join
+          (null when FX unmatched).
+      - name: retail_delivery_fee_amount
+        description: Retail delivery fee (line grain).
+
+    metrics:
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Tableau Number of Records (1 per view row). At line grain, sum
+          counts commerce lines in the filter/group-by.
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: Sum of quantity. May collide with Hive daily_rev_tahoe.quantity — run review.prompt if dbt parse reports a duplicate.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: canceledorders
+        type: simple
+        label: canceledorders
+        description: Sum of canceled order line flags (is_cancelled is not null).
+        agg: sum
+        expr: canceledorders
+        fill_nulls_with: 0
+
+      - name: price_before_promotions
+        type: simple
+        label: price_before_promotions
+        description: Sum of price_before_promotions.
+        agg: sum
+        expr: price_before_promotions
+        fill_nulls_with: 0
+
+      - name: shipping_before_promotions
+        type: simple
+        label: shipping_before_promotions
+        description: Sum of shipping_before_promotions.
+        agg: sum
+        expr: shipping_before_promotions
+        fill_nulls_with: 0
+
+      - name: initialprice
+        type: simple
+        label: initialprice
+        description: Sum of coalesce(price,0)+coalesce(shipping,0).
+        agg: sum
+        expr: initialprice
+        fill_nulls_with: 0
+
+      - name: flat_rate_shipping
+        type: simple
+        label: flat_rate_shipping
+        description: Sum of flat_rate_shipping. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: flat_rate_shipping
+        fill_nulls_with: 0
+
+      - name: canceledinitialprice
+        type: simple
+        label: canceledinitialprice
+        description: Sum of canceled initial price contributions.
+        agg: sum
+        expr: canceledinitialprice
+        fill_nulls_with: 0
+
+      - name: net_amount
+        type: simple
+        label: net_amount
+        description: Sum of net_amount. May collide with Hive daily_rev_tahoe.net_amount — run review.prompt if duplicate.
+        agg: sum
+        expr: net_amount
+        fill_nulls_with: 0
+
+      - name: wishcash_usage
+        type: simple
+        label: wishcash_usage
+        description: Sum of wishcash_usage. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: wishcash_usage
+        fill_nulls_with: 0
+
+      - name: cancelednetamount
+        type: simple
+        label: cancelednetamount
+        description: Sum of canceled net_amount contributions.
+        agg: sum
+        expr: cancelednetamount
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: refund_amount
+        description: Sum of refund_amount. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: canceledrefundamount
+        type: simple
+        label: canceledrefundamount
+        description: Sum of canceled refund_amount contributions.
+        agg: sum
+        expr: canceledrefundamount
+        fill_nulls_with: 0
+
+      - name: paid_merchant
+        type: simple
+        label: paid_merchant
+        description: Sum of paid_merchant_usd (view alias paid_merchant).
+        agg: sum
+        expr: paid_merchant
+        fill_nulls_with: 0
+
+      - name: merchant_cost
+        type: simple
+        label: merchant_cost
+        description: Sum of merchant_cost.
+        agg: sum
+        expr: merchant_cost
+        fill_nulls_with: 0
+
+      - name: merchant_shipping_cost
+        type: simple
+        label: merchant_shipping_cost
+        description: Sum of merchant_shipping_cost.
+        agg: sum
+        expr: merchant_shipping_cost
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_amount
+        type: simple
+        label: merchant_eat_cost_amount
+        description: Sum of merchant_eat_cost_amount_usd.
+        agg: sum
+        expr: merchant_eat_cost_amount
+        fill_nulls_with: 0
+
+      - name: comm_rev
+        type: simple
+        label: comm_rev
+        description: Sum of net - paid_merchant - merchant_eat.
+        agg: sum
+        expr: comm_rev
+        fill_nulls_with: 0
+
+      - name: canceledpaidmerchant
+        type: simple
+        label: canceledpaidmerchant
+        description: Sum of canceled paid_merchant contributions.
+        agg: sum
+        expr: canceledpaidmerchant
+        fill_nulls_with: 0
+
+      - name: canceledmerchant_cost
+        type: simple
+        label: canceledmerchant_cost
+        description: Sum of canceled merchant_cost contributions.
+        agg: sum
+        expr: canceledmerchant_cost
+        fill_nulls_with: 0
+
+      - name: canceledmerchant_shipping_cost
+        type: simple
+        label: canceledmerchant_shipping_cost
+        description: Sum of canceled merchant_shipping_cost contributions.
+        agg: sum
+        expr: canceledmerchant_shipping_cost
+        fill_nulls_with: 0
+
+      - name: canceledmerchanteatcost
+        type: simple
+        label: canceledmerchanteatcost
+        description: Sum of canceled merchant eat cost contributions.
+        agg: sum
+        expr: canceledmerchanteatcost
+        fill_nulls_with: 0
+
+      - name: canceledcomm_rev
+        type: simple
+        label: canceledcomm_rev
+        description: Sum of canceled commission revenue contributions.
+        agg: sum
+        expr: canceledcomm_rev
+        fill_nulls_with: 0
+
+      - name: discounts
+        type: simple
+        label: discounts
+        description: Sum of discount_amount. May collide with Hive discounts — run review.prompt if duplicate.
+        agg: sum
+        expr: discounts
+        fill_nulls_with: 0
+
+      - name: giftcard
+        type: simple
+        label: giftcard
+        description: Sum of giftcard_amount. May collide with Hive giftcard — run review.prompt if duplicate.
+        agg: sum
+        expr: giftcard
+        fill_nulls_with: 0
+
+      - name: tax_amount
+        type: simple
+        label: tax_amount
+        description: Sum of tax_amount. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: tax_amount
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: tax_cost
+        description: Sum of tax_cost. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0
+
+      - name: tax_fee
+        type: simple
+        label: tax_fee
+        description: Sum of tax_fee.
+        agg: sum
+        expr: tax_fee
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: Sum of price+shipping-paid_merchant-merchant_eat.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: payment_in_usd
+        type: simple
+        label: payment_in_usd
+        description: Sum of paid_merchant_usd (view alias payment_in_usd).
+        agg: sum
+        expr: payment_in_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid_usd
+        type: simple
+        label: merchant_tax_paid_usd
+        description: Sum of merchant_tax_paid_usd. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: merchant_tax_paid_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat_usd
+        type: simple
+        label: merchant_tax_merch_eat_usd
+        description: Sum of merchant_tax_merch_eat_usd. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: merchant_tax_merch_eat_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid_local
+        type: simple
+        label: merchant_tax_paid_local
+        description: Sum of localized_merchant_tax_paid.
+        agg: sum
+        expr: merchant_tax_paid_local
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat_local
+        type: simple
+        label: merchant_tax_merch_eat_local
+        description: Sum of localized_merchant_tax_merch_eat.
+        agg: sum
+        expr: merchant_tax_merch_eat_local
+        fill_nulls_with: 0
+
+      - name: payment_in_local
+        type: simple
+        label: payment_in_local
+        description: Sum of paid_merchant_usd when merchant_source_currency != USD.
+        agg: sum
+        expr: payment_in_local
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_in_local
+        type: simple
+        label: merchant_eat_cost_in_local
+        description: Sum of merchant_eat when merchant_source_currency != USD.
+        agg: sum
+        expr: merchant_eat_cost_in_local
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_in_usd
+        type: simple
+        label: merchant_eat_cost_in_usd
+        description: Sum of merchant_eat_cost_amount_usd. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: merchant_eat_cost_in_usd
+        fill_nulls_with: 0
+
+      - name: wish_express_amt
+        type: simple
+        label: wish_express_amt
+        description: Constant 0 placeholder (view SUM(0)).
+        agg: sum
+        expr: wish_express_amt
+        fill_nulls_with: 0
+
+      - name: full_cost_no_rebate
+        type: simple
+        label: full_cost_no_rebate
+        description: Sum of merchant_cost + merchant_shipping_cost.
+        agg: sum
+        expr: full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: full_cost_no_rebate_local
+        type: simple
+        label: full_cost_no_rebate_local
+        description: Sum of localized or USD full cost by merchant currency.
+        agg: sum
+        expr: full_cost_no_rebate_local
+        fill_nulls_with: 0
+
+      - name: chinapost_subsidy_updated
+        type: simple
+        label: chinapost_subsidy_updated
+        description: Constant 0 placeholder (view SUM(0)).
+        agg: sum
+        expr: chinapost_subsidy_updated
+        fill_nulls_with: 0
+
+      - name: orig_full_cost_no_rebate
+        type: simple
+        label: orig_full_cost_no_rebate
+        description: Sum of original_full_cost_no_rebate_usd. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: orig_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: orig_localized_full_cost_no_rebate
+        type: simple
+        label: orig_localized_full_cost_no_rebate
+        description: Sum of localized_original_full_cost_no_rebate.
+        agg: sum
+        expr: orig_localized_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: localized_full_cost_no_rebate
+        type: simple
+        label: localized_full_cost_no_rebate
+        description: Sum of localized merchant cost + shipping.
+        agg: sum
+        expr: localized_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: localized_gmv
+        type: simple
+        label: localized_gmv
+        description: >
+          Sum of FX-converted price+shipping+flat_rate+tax using
+          dim_currency_conversion_rate (null FX rows contribute nothing).
+        agg: sum
+        expr: localized_gmv
+        fill_nulls_with: 0
+
+      - name: retail_delivery_fee_amount
+        type: simple
+        label: retail_delivery_fee_amount
+        description: Sum of retail_delivery_fee_amount. May collide with Hive — run review.prompt if duplicate.
+        agg: sum
+        expr: retail_delivery_fee_amount
+        fill_nulls_with: 0

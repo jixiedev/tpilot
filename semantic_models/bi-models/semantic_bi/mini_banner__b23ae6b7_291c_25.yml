@@ -1,0 +1,171 @@
+version: 2
+
+models:
+  - name: mini_banner__b23ae6b7_291c_25
+    description: >
+      Collection Tray (mini banner) engagement logical view for Merchandising /
+      Merchandising Dashboard - New / Custom SQL Query. Grain is one row per
+      (dt, client, country_code) with pre-aggregated distinct-user and event
+      impression/click counts from wish.feed_tile_interactions_detail via
+      ref('feed_tile_interactions_detail'), filtered to module_type =
+      'Collection Tray' and campaign_id != 'bs_01'. Does not rewrite the Hive
+      physical model.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Merchandising Dashboard - New
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,bb998921-0ec5-8552-f5bf-5947b46c4cc8,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchandising/merchandising_dashboard_new/mini_banner__b23ae6b7_291c_25.json
+          physical_tables:
+            - wish.feed_tile_interactions_detail
+          hive_models:
+            - feed_tile_interactions_detail
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, client, country_code) after filtering to Collection
+          Tray tiles with module_field.campaign_id != 'bs_01'. Measures are
+          pre-aggregated count-distinct users and event sums at that grain.
+          num_user_impression is count(distinct user_id) over all qualifying
+          actions (not impression-only), matching view.sql.
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          dt >= date '2023-10-30'). Example group-by: dt, client,
+          country_code. Summing pre-aggregated num_* columns matches the
+          Custom SQL extract; ctr is sum(num_click) / sum(num_impression).
+          Summing num_user_* across clients/countries overcounts users active
+          on multiple slices (same as summing the Tableau extract).
+        query_time_filters:
+          - "dt >= date '2023-10-30' (Tableau extract window; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - client
+          - country_code
+        parity_notes:
+          - >
+            Kept module_type = 'Collection Tray' and
+            cast(json_extract(module_field, '$.campaign_id') as varchar) !=
+            'bs_01' as view definition — they define the Collection Tray
+            mini-banner statistical object (excluding Keep Shopping bs_01).
+          - >
+            Omitted extract window dt >= '2023-10-30' as query-time filter
+            (same pattern as sibling merchandising Tableau models).
+          - >
+            Matched view.sql GROUP BY client, country_code, dt and the four
+            aggregate expressions (count distinct user_id /
+            clicked-user_id; sum impression / clicked event flags).
+          - >
+            Commented collection_id select in view.sql is inactive and
+            omitted.
+          - >
+            No joins — single ref('feed_tile_interactions_detail'). Hive
+            wrapper already exposes dt as DATE; module_field remains varchar
+            JSON for the campaign_id extract.
+          - >
+            Null campaign_id rows are excluded by the != predicate (SQL
+            three-valued logic), matching view.sql.
+    semantic_model:
+      enabled: true
+      name: mini_banner_b23ae6b7_291c_25
+    agg_time_dimension: dt
+    primary_entity: mini_banner_slice
+
+    columns:
+      - name: dt
+        description: >
+          Hive partition date from feed_tile_interactions_detail (cast to
+          DATE upstream; US/Pacific ingest day). Day-grain aggregation time
+          for this view; slice key with client and country_code.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / platform channel from feed_tile_interactions_detail
+          (iosapp, androidapp, web, mobileweb, ...).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Two-letter country code from feed_tile_interactions_detail
+          (ISO 3166-1 alpha-2).
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: num_user_impression
+        description: >
+          Pre-aggregated count(distinct user_id) over all qualifying
+          Collection Tray actions on this (dt, client, country_code) slice
+          (not restricted to action = 'impression'; matches view.sql).
+
+      - name: num_user_click
+        description: >
+          Pre-aggregated count(distinct user_id) where action = 'clicked'
+          on this (dt, client, country_code) slice.
+
+      - name: num_impression
+        description: >
+          Pre-aggregated count of action = 'impression' events on this
+          (dt, client, country_code) slice.
+
+      - name: num_click
+        description: >
+          Pre-aggregated count of action = 'clicked' events on this
+          (dt, client, country_code) slice.
+
+    metrics:
+      - name: num_user_impression
+        type: simple
+        label: num_user_impression
+        description: >
+          Sum of pre-aggregated distinct users with any qualifying Collection
+          Tray interaction at extract grain. Rolling up across clients or
+          countries can overcount multi-slice users (Tableau extract behavior).
+        agg: sum
+        expr: num_user_impression
+        fill_nulls_with: 0
+
+      - name: num_user_click
+        type: simple
+        label: num_user_click
+        description: >
+          Sum of pre-aggregated distinct users with a Collection Tray click
+          at extract grain. Rolling up across slices can overcount
+          (Tableau extract behavior).
+        agg: sum
+        expr: num_user_click
+        fill_nulls_with: 0
+
+      - name: num_impression
+        type: simple
+        label: num_impression
+        description: >
+          Sum of pre-aggregated Collection Tray impression event counts.
+        agg: sum
+        expr: num_impression
+        fill_nulls_with: 0
+
+      - name: num_click
+        type: simple
+        label: num_click
+        description: >
+          Sum of pre-aggregated Collection Tray click event counts.
+        agg: sum
+        expr: num_click
+        fill_nulls_with: 0
+
+      - name: ctr
+        type: ratio
+        label: ctr
+        description: >
+          Collection Tray click-through rate:
+          sum(num_click) / sum(num_impression).
+        numerator: num_click
+        denominator: num_impression

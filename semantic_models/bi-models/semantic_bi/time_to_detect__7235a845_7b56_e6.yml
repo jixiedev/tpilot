@@ -1,0 +1,135 @@
+version: 2
+
+models:
+  - name: time_to_detect__7235a845_7b56_e6
+    description: >
+      Time-to-detect (days) for flagged fraud merchants for Tableau Merchant
+      Risk / Merchant Risk / Custom SQL Query. Logical view over
+      risk_datamart.flagged_fraud and wish.fact_trans_detail. Grain matches the
+      catalog Custom SQL: one row per (flag calendar date, merchant_id,
+      merch_age) with AVG dates_to_detection.
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Merchant Risk
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,c1a2267b-c335-604a-3e5a-185fda2c24ab,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/merchant_risk/time_to_detect__7235a845_7b56_e6.json
+          physical_tables:
+            - risk_datamart.flagged_fraud
+            - wish.fact_trans_detail
+          hive_models:
+            - flagged_fraud
+            - fact_trans_detail
+        grain: >
+          One row per (timestamp_added flag calendar date, merchant_id,
+          merch_age). dates_to_detection is the AVG of the CASE
+          (latest_order_time/86400 when merch_age >= 31d else merch_age/86400)
+          after filtering merchants with merch_age <= 31d OR latest_order_time
+          <= 31d. Inner grain is merchant × flag unix day with
+          min(timestamp_added - order_time) over lifetime orders up to flag.
+        usage: >
+          Group by metric_time__day (timestamp_added) plus merchant_id to match
+          the Tableau extract. dates_to_detection and merch_age are
+          pre-aggregated at this grain — average further only when intentional;
+          prefer keeping merchant_id in the group-by for per-merchant TTD.
+        query_time_group_by:
+          - timestamp_added
+          - merchant_id
+        parity_notes:
+          - >
+            Matched view.sql pre-aggregation; nested min(order lag) +
+            merch_age/latest_order_time filter + AVG CASE cannot be reproduced
+            via finer grain + simple MetricFlow group-by.
+          - >
+            Preserved date_added IS NOT NULL and date_added <> '11/30/2021'
+            sentinel exclusion from view.sql (TTD statistical object).
+          - >
+            Preserved INNER JOIN fact_trans_detail on merchant_id with
+            timestamp_added >= order_time (lifetime orders up to flag); merchants
+            with no prior orders drop out.
+          - >
+            Preserved WHERE merch_age <= 31*86400 OR latest_order_time <=
+            31*86400 (31-day detection window filter).
+          - >
+            merch_age = timestamp_added - from_base(substr(merchant_id,1,8),16);
+            dates_to_detection CASE matches view.sql (days).
+          - >
+            Outer timestamp_added is date(from_unixtime(...)) at day grain
+            (agg_time_dimension); not the inner unix seconds column.
+          - >
+            new_frauds day-count join from view.sql is kept in CTEs but not
+            selected (unused in catalog fields / outer SELECT).
+          - >
+            Rolling up dates_to_detection with MetricFlow average across
+            merchants averages pre-averaged rows (equal merchant weight), which
+            can differ from a single AVG over the inner CASE if merchant order
+            counts differ — keep merchant_id in group-by for extract parity.
+    semantic_model:
+      enabled: true
+      name: time_to_detect_7235a845_7b56_e6
+    agg_time_dimension: timestamp_added
+
+    columns:
+      - name: time_to_detect_id
+        description: >
+          Surrogate primary key — merchant_id|flag calendar date. One
+          merchant × capture-day row in this view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: time_to_detect
+          description: >
+            One merchant time-to-detect row at (merchant_id, flag date).
+
+      - name: timestamp_added
+        description: >
+          Calendar date of the fraud flag —
+          date(from_unixtime(to_unixtime(cast(date_added as date)))). Default
+          metric time; day grain matches view.sql outer timestamp_added.
+        granularity: day
+        dimension:
+          type: time
+          label: timestamp_added
+
+      - name: merchant_id
+        description: >
+          Wish merchant ObjectId from flagged_fraud. Catalog dimension
+          merchant_id.
+        dimension:
+          type: categorical
+          label: merchant_id
+
+      - name: merch_age
+        description: >
+          Seconds from merchant ObjectId epoch prefix to flag timestamp_added
+          (view.sql merch_age). Pre-aggregated at view grain; catalog measure.
+
+      - name: dates_to_detection
+        description: >
+          AVG days to detection at view grain: latest_order_time/86400 when
+          merch_age >= 31*86400 else merch_age/86400. Matches view.sql
+          dates_to_detection.
+
+    metrics:
+      - name: dates_to_detection
+        type: simple
+        label: dates_to_detection
+        description: >
+          Average days to detection at the view grain. Matches view.sql
+          avg(case ...) dates_to_detection. Keep merchant_id in group-by for
+          extract parity; further averages weight merchants equally.
+        agg: average
+        expr: dates_to_detection
+
+      - name: merch_age
+        type: simple
+        label: merch_age
+        description: >
+          Merchant age in seconds at flag time (view.sql merch_age). Catalog
+          measure; average at query time. At full extract grain (merchant_id +
+          timestamp_added) equals the row value.
+        agg: average
+        expr: merch_age

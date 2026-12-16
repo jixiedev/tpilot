@@ -1,0 +1,497 @@
+version: 2
+
+models:
+  - name: 124_benchmark_new_version__d257f002_c356_37
+    description: >
+      US A+ shipping performance benchmark for Logistics / 124 US Shipping
+      Performance. Logical view over wishpost_order_clean_full_cycle_all
+      INNER JOIN fact_trans_detail, with channel dim and gateway mapping
+      lookups plus an EPC inbound subquery for is_15d_order. Pre-aggregated
+      at parcel rollup grain (weekly/monthly × dims with
+      rollup(carrier_name, order_channel)) because MetricFlow cannot
+      reproduce approx_percentile or GROUP BY ROLLUP.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: 124 US Shipping Performance
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,47ea4636-bbff-e409-9c3a-c761f264e3b9,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/124_us_shipping_performance/124_benchmark_new_version__d257f002_c356_37.json
+          physical_tables:
+            - analytics_cn.mkl79304_gateway_mapping
+            - wish.fact_trans_detail
+            - wishpost.dim_order_channel_cn_mongo
+            - wishpost.wishpost_epc_standard_inbound_order_cn_mongo
+            - wishpost.wishpost_order_clean_full_cycle_all
+          hive_models:
+            - mkl79304_gateway_mapping
+            - fact_trans_detail
+            - dim_order_channel_cn_mongo
+            - wishpost_epc_standard_inbound_order_cn_mongo
+            - wishpost_order_clean_full_cycle_all
+        grain: >
+          One row per (time_frame, arrive_carrier_date, country, gateway,
+          shipping_state, is_124_channel, carrier_name, order_channel) after
+          tracking_id_post parcel_level then weekly/monthly union with
+          rollup(carrier_name, order_channel). carrier_name / order_channel
+          use 'all' for rollup nulls. Extract also includes date_of_update
+          and report_dimension (= 'parcel_level').
+        usage: >
+          Filter time_frame to 'weekly' or 'monthly' before interpreting
+          metric_time. Measures are pre-aggregated — do not roll up across
+          carrier/channel/state expecting reweighted rates or true
+          percentiles. Prefer carrier_name <> 'all' (and matching
+          order_channel) when summing order_cnt to avoid double-counting
+          rollup rows. Tableau "country (group)" is a UI group on country;
+          "country, shipping_state" is a hierarchy — both are query-time.
+        query_time_filters:
+          - >
+            cast(from_unixtime(released_to_merchant_time) as date) >=
+            cast(from_unixtime(to_unixtime(current_timestamp) + 28800)
+            - interval '180' day as date) (Tableau extract: released up to
+            180 days ago; not baked into the view)
+          - >
+            cast(from_unixtime(arrive_carrier_ts) as date) >=
+            cast(from_unixtime(to_unixtime(current_timestamp) + 28800)
+            - interval '150' day as date) (Tableau extract: arrived_lm up
+            to 150 days ago; not baked into the view)
+          - >
+            fact_trans_detail.dt > cast(from_unixtime(to_unixtime(
+            current_timestamp) - 200 * 86400) as date) (Tableau extract
+            partition prune on commerce lines; not baked into the view)
+        query_time_group_by:
+          - arrive_carrier_date
+          - time_frame
+          - country
+          - shipping_state
+          - gateway
+          - carrier_name
+          - order_channel
+          - is_124_channel
+          - report_dimension
+        parity_notes:
+          - >
+            Preserved US-only, sensitivity_types NOT LIKE '%2%',
+            delivery_program IN ('A+'), registered_post = 'true', and
+            WishPost dt = max(dt) snapshot selection.
+          - >
+            Preserved parcel_level sensitivity_types <> 2 filter,
+            rollup(carrier_name, order_channel), weekly/monthly UNION ALL,
+            approx_percentile TTD p50/p90/p95 with 9999 → null, and
+            US state normalization CASE from fact_trans_detail.shipping_state.
+          - >
+            Omitted 180-day release / 150-day arrive_carrier / 200-day
+            fact_trans_detail.dt extract windows as query-time filters.
+            Only arrive_carrier can be approximated on the final model
+            (arrive_carrier_date >= current_date - interval '150' day);
+            release and commerce-dt windows cannot be applied post-
+            aggregation — expect a broader history than the Tableau extract
+            unless those filters are re-baked.
+          - >
+            date_of_update cast to DATE (Custom SQL emitted yyyy-MM-dd
+            varchar via format_datetime UTC+8); arrive_carrier_date cast
+            to DATE for MetricFlow.
+          - >
+            arrive_carrier_date grain is MIXED: week-start when
+            time_frame='weekly', month-start when time_frame='monthly'.
+            agg_time_dimension granularity set to week (finer extract
+            mode); filter time_frame when querying.
+          - >
+            Catalog marks service_level / sensitivity_type as measures;
+            exposed as categorical dimensions (attributes at extract grain).
+          - >
+            is_15d_order computed but not in final SELECT (matches view.sql).
+          - >
+            Pre-aggregated metrics valid at extract grain only; summing
+            order_cnt across rollup levels double-counts.
+    semantic_model:
+      enabled: true
+      name: benchmark_new_version_d257f002_c356_37
+    agg_time_dimension: arrive_carrier_date
+    primary_entity: us_shipping_benchmark_row
+
+    columns:
+      - name: date_of_update
+        description: >
+          UTC+8 calendar date of query run
+          (format_datetime(from_unixtime(to_unixtime(current_timestamp)+28800))).
+        granularity: day
+        dimension:
+          type: time
+          label: Date of Update
+
+      - name: report_dimension
+        description: Constant 'parcel_level' from Custom SQL.
+        dimension:
+          type: categorical
+          label: report_dimension
+
+      - name: time_frame
+        description: >
+          'weekly' or 'monthly' — selects which date_trunc feeds
+          arrive_carrier_date.
+        dimension:
+          type: categorical
+          label: time_frame
+
+      - name: arrive_carrier_date
+        description: >
+          date_trunc('week'| 'month', cast(from_unixtime(arrive_carrier_ts)
+          as date)) depending on time_frame. Default metric time. Mixed
+          week/month grain — filter time_frame when querying.
+        granularity: week
+        dimension:
+          type: time
+          label: arrive_carrier_date
+
+      - name: country
+        description: max(shipping_country); view filters to US.
+        dimension:
+          type: categorical
+          label: country
+
+      - name: gateway
+        description: >
+          max(lm_gateway) with fallback to mkl79304_gateway_mapping.gateway
+          via concat('#', substr(receiver_zipcode,1,3)) = zip.
+        dimension:
+          type: categorical
+          label: gateway
+
+      - name: shipping_state
+        description: >
+          Normalized US state/territory name from
+          fact_trans_detail.shipping_state; else 'Other'.
+        dimension:
+          type: categorical
+          label: shipping_state
+
+      - name: order_channel
+        description: >
+          cast(order_channel_post as varchar); rollup nulls become 'all'.
+        dimension:
+          type: categorical
+          label: order_channel
+
+      - name: order_channel_name
+        description: >
+          max(official_name) from dim_order_channel; null on rollup rows.
+        dimension:
+          type: categorical
+          label: order_channel_name
+
+      - name: is_124_channel
+        description: >
+          'Y' when order_channel_name LIKE '%124%', else 'N'.
+        dimension:
+          type: categorical
+          label: is_124_channel
+
+      - name: carrier_name
+        description: >
+          max(carrier_name) from channel dim; rollup nulls become 'all'.
+        dimension:
+          type: categorical
+          label: carrier_name
+
+      - name: service_level
+        description: >
+          max(service_level) from channel dim; null on rollup rows.
+          Catalog role=measure; treated as categorical dimension.
+        dimension:
+          type: categorical
+          label: service_level
+
+      - name: sensitivity_type
+        description: >
+          channel_sensitivity_type from dim sensitivity_types mapping;
+          null on rollup rows. Catalog role=measure; treated as dimension.
+        dimension:
+          type: categorical
+          label: sensitivity_type
+
+      - name: order_cnt
+        description: >
+          count(distinct tracking_id_post) at extract grain.
+
+      - name: total_weight
+        description: sum(actual_weight_post) at extract grain.
+
+      - name: delivery_rate
+        description: >
+          1.000 * sum(is_delivered) / count(*) at extract grain.
+
+      - name: ontime_rate
+        description: >
+          1.000 * sum(is_on_time) / count(*) at extract grain
+          (delivered within max_shipping_time_shown days of release).
+
+      - name: ttd_customer_95p
+        description: approx_percentile ttd_customer p95; 9999 nulled.
+
+      - name: ttd_pickup_delivered_95p
+        description: approx_percentile ttd_pickup_delivered p95; 9999 nulled.
+
+      - name: ttd_carrier_95p
+        description: approx_percentile ttd_carrier p95; 9999 nulled.
+
+      - name: ttd_linehaul_95p
+        description: approx_percentile ttd_linehaul p95; 9999 nulled.
+
+      - name: ttd_dest_transit_95p
+        description: approx_percentile ttd_dest_transit p95; 9999 nulled.
+
+      - name: ttd_clearance_95p
+        description: approx_percentile ttd_clearance p95; 9999 nulled.
+
+      - name: ttd_lm_vendor_95p
+        description: approx_percentile ttd_lm_vendor p95; 9999 nulled.
+
+      - name: ttd_customer_90p
+        description: approx_percentile ttd_customer p90; 9999 nulled.
+
+      - name: ttd_pickup_delivered_90p
+        description: approx_percentile ttd_pickup_delivered p90; 9999 nulled.
+
+      - name: ttd_carrier_90p
+        description: approx_percentile ttd_carrier p90; 9999 nulled.
+
+      - name: ttd_linehaul_90p
+        description: approx_percentile ttd_linehaul p90; 9999 nulled.
+
+      - name: ttd_dest_transit_90p
+        description: approx_percentile ttd_dest_transit p90; 9999 nulled.
+
+      - name: ttd_clearance_90p
+        description: approx_percentile ttd_clearance p90; 9999 nulled.
+
+      - name: ttd_lm_vendor_90p
+        description: approx_percentile ttd_lm_vendor p90; 9999 nulled.
+
+      - name: ttd_customer_50p
+        description: approx_percentile ttd_customer p50; 9999 nulled.
+
+      - name: ttd_pickup_delivered_50p
+        description: approx_percentile ttd_pickup_delivered p50; 9999 nulled.
+
+      - name: ttd_carrier_50p
+        description: approx_percentile ttd_carrier p50; 9999 nulled.
+
+      - name: ttd_linehaul_50p
+        description: approx_percentile ttd_linehaul p50; 9999 nulled.
+
+      - name: ttd_dest_transit_50p
+        description: approx_percentile ttd_dest_transit p50; 9999 nulled.
+
+      - name: ttd_clearance_50p
+        description: approx_percentile ttd_clearance p50; 9999 nulled.
+
+      - name: ttd_lm_vendor_50p
+        description: approx_percentile ttd_lm_vendor p50; 9999 nulled.
+
+    metrics:
+      - name: order_volume
+        type: simple
+        label: Order Volume
+        description: >
+          Pre-aggregated count(distinct tracking_id_post) at extract grain.
+          Summing across rollup(carrier/channel) rows double-counts.
+        agg: sum
+        expr: order_cnt
+
+      - name: order_volume_124
+        type: simple
+        label: 124 Order Volume
+        description: >
+          sum(order_cnt) where is_124_channel='Y' OR (order_channel='2951'
+          AND country='BR'). BR hybrid never fires on this US-only view;
+          formula preserved from catalog.
+        agg: sum
+        expr: >
+          case
+            when is_124_channel = 'Y'
+              or (order_channel = '2951' and country = 'BR')
+            then order_cnt
+            else 0
+          end
+
+      - name: coverage_124
+        type: ratio
+        label: 124 coverage
+        description: >
+          124 Order Volume / Order Volume (catalog bound_formula).
+        numerator: order_volume_124
+        denominator: order_volume
+
+      - name: total_weight
+        type: simple
+        label: total_weight
+        description: Pre-aggregated sum(actual_weight_post) at extract grain.
+        agg: sum
+        expr: total_weight
+
+      - name: delivery_rate
+        type: simple
+        label: Delivery Rate
+        description: >
+          Pre-aggregated delivery rate at extract grain. Averaging across
+          slices is not a reweighted rate.
+        agg: average
+        expr: delivery_rate
+
+      - name: ontime_rate
+        type: simple
+        label: Ontime Rate
+        description: >
+          Pre-aggregated on-time rate at extract grain. Averaging across
+          slices is not a reweighted rate.
+        agg: average
+        expr: ontime_rate
+
+      - name: ttd_carrier_50p
+        type: simple
+        label: TTD Carrier 50P
+        description: Pre-aggregated approx p50 carrier TTD (days).
+        agg: average
+        expr: ttd_carrier_50p
+
+      - name: ttd_carrier_90p
+        type: simple
+        label: TTD Carrier 90P
+        description: Pre-aggregated approx p90 carrier TTD (days).
+        agg: average
+        expr: ttd_carrier_90p
+
+      - name: ttd_carrier_95p
+        type: simple
+        label: TTD Carrier 95P
+        description: Pre-aggregated approx p95 carrier TTD (days).
+        agg: average
+        expr: ttd_carrier_95p
+
+      - name: ttd_clearance_50p
+        type: simple
+        label: TTD Clearance 50P
+        description: Pre-aggregated approx p50 clearance TTD (days).
+        agg: average
+        expr: ttd_clearance_50p
+
+      - name: ttd_clearance_90p
+        type: simple
+        label: TTD Clearance 90P
+        description: Pre-aggregated approx p90 clearance TTD (days).
+        agg: average
+        expr: ttd_clearance_90p
+
+      - name: ttd_clearance_95p
+        type: simple
+        label: TTD Clearance 95P
+        description: Pre-aggregated approx p95 clearance TTD (days).
+        agg: average
+        expr: ttd_clearance_95p
+
+      - name: ttd_customer_50p
+        type: simple
+        label: TTD Customer 50P
+        description: Pre-aggregated approx p50 customer TTD (days).
+        agg: average
+        expr: ttd_customer_50p
+
+      - name: ttd_customer_90p
+        type: simple
+        label: TTD Customer 90P
+        description: Pre-aggregated approx p90 customer TTD (days).
+        agg: average
+        expr: ttd_customer_90p
+
+      - name: ttd_customer_95p
+        type: simple
+        label: TTD Customer 95P
+        description: Pre-aggregated approx p95 customer TTD (days).
+        agg: average
+        expr: ttd_customer_95p
+
+      - name: ttd_dest_transit_50p
+        type: simple
+        label: TTD Dest Transit 50P
+        description: Pre-aggregated approx p50 dest-transit TTD (days).
+        agg: average
+        expr: ttd_dest_transit_50p
+
+      - name: ttd_dest_transit_90p
+        type: simple
+        label: TTD Dest Transit 90P
+        description: Pre-aggregated approx p90 dest-transit TTD (days).
+        agg: average
+        expr: ttd_dest_transit_90p
+
+      - name: ttd_dest_transit_95p
+        type: simple
+        label: TTD Dest Transit 95P
+        description: Pre-aggregated approx p95 dest-transit TTD (days).
+        agg: average
+        expr: ttd_dest_transit_95p
+
+      - name: ttd_lm_vendor_50p
+        type: simple
+        label: TTD LM Vendor 50P
+        description: Pre-aggregated approx p50 last-mile vendor TTD (days).
+        agg: average
+        expr: ttd_lm_vendor_50p
+
+      - name: ttd_lm_vendor_90p
+        type: simple
+        label: TTD LM Vendor 90P
+        description: Pre-aggregated approx p90 last-mile vendor TTD (days).
+        agg: average
+        expr: ttd_lm_vendor_90p
+
+      - name: ttd_lm_vendor_95p
+        type: simple
+        label: TTD LM Vendor 95P
+        description: Pre-aggregated approx p95 last-mile vendor TTD (days).
+        agg: average
+        expr: ttd_lm_vendor_95p
+
+      - name: ttd_linehaul_50p
+        type: simple
+        label: TTD Linehaul 50P
+        description: Pre-aggregated approx p50 linehaul TTD (days).
+        agg: average
+        expr: ttd_linehaul_50p
+
+      - name: ttd_linehaul_90p
+        type: simple
+        label: TTD Linehaul 90P
+        description: Pre-aggregated approx p90 linehaul TTD (days).
+        agg: average
+        expr: ttd_linehaul_90p
+
+      - name: ttd_linehaul_95p
+        type: simple
+        label: TTD Linehaul 95P
+        description: Pre-aggregated approx p95 linehaul TTD (days).
+        agg: average
+        expr: ttd_linehaul_95p
+
+      - name: ttd_pickup_delivered_50p
+        type: simple
+        label: TTD Pickup-Delivered 50P
+        description: Pre-aggregated approx p50 pickup-to-delivered TTD (days).
+        agg: average
+        expr: ttd_pickup_delivered_50p
+
+      - name: ttd_pickup_delivered_90p
+        type: simple
+        label: TTD Pickup-Delivered 90P
+        description: Pre-aggregated approx p90 pickup-to-delivered TTD (days).
+        agg: average
+        expr: ttd_pickup_delivered_90p
+
+      - name: ttd_pickup_delivered_95p
+        type: simple
+        label: TTD Pickup-Delivered 95P
+        description: Pre-aggregated approx p95 pickup-to-delivered TTD (days).
+        agg: average
+        expr: ttd_pickup_delivered_95p

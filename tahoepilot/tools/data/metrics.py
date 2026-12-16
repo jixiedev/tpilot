@@ -9,14 +9,23 @@ A typical flow to find a metric for a user request:
 4. Pick the model with the highest ``related_ratio``, or let the LLM choose
    using each model's description.
 
-Locations come from ``config/semantic.toml`` (defaults shown):
+Locations come from ``config/semantic.toml``:
 
-- ``config/metrics/final_root.csv``           pipe-delimited metric roots
-- ``config/metrics/root_member.csv``          pipe-delimited members of each root
-- ``config/metrics/root_member_assign.json``  model -> metrics, tagged with root/member
-- ``semantic_models/<db>/<model>.{yml,sql}``  dbt model definitions
+- ``config/metrics/final_root.csv`` (pipe-delimited metric roots),
+  ``root_member.csv`` (members of each root) and ``root_member_assign.json`` (model ->
+  metrics, tagged with root/member): one catalog for the Hive and the Tableau models
+  (each model has ``kind: hive|tableau``). Optionally, named catalogs
+  (``metric_catalogs``), each one or more folders with the same three files, merged
+  in order, for comparisons;
+- ``semantic_models/<group>/<db>/<model>.{yml,sql}``  dbt model definitions
+  (``hive_models/<db>/``, ``bi-models/semantic_bi/``).
 
-Everything is loaded lazily on first use and cached.
+Lookups use the active catalog: :func:`use_catalog` inside a block, else
+``metric_catalog`` from ``semantic.toml``. :func:`metric_catalog_tools` returns the
+LLM tools pinned to one catalog; ``AgentCatalog.create`` swaps them in when a run
+sets the run-context key ``metric_catalog``.
+
+Everything is loaded lazily on first use and cached per catalog.
 """
 
 from __future__ import annotations
@@ -25,6 +34,9 @@ import csv
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -32,11 +44,11 @@ from typing import Any
 
 import yaml
 from langchain_core.messages import ToolMessage
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, StructuredTool, tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command
 
-from tahoepilot.settings.semantic_config import get_semantic_paths
+from tahoepilot.settings.semantic_config import CatalogFiles, get_semantic_paths
 from tahoepilot.tools.registry import alternative_tool, encode_tool_summary, register_tool
 
 
@@ -44,16 +56,47 @@ def models_dir() -> Path:
     return get_semantic_paths().models_dir
 
 
-def roots_path() -> Path:
-    return get_semantic_paths().metric_root
+#: The catalog set by :func:`use_catalog`; ``None`` means ``semantic.toml``'s default.
+_ACTIVE_CATALOG: ContextVar[str | None] = ContextVar("metric_catalog", default=None)
 
 
-def members_path() -> Path:
-    return get_semantic_paths().metric_member
+def catalog_names() -> list[str]:
+    """The configured catalog names (``metric_catalogs`` in ``semantic.toml``)."""
+    return list(get_semantic_paths().catalogs)
 
 
-def assign_path() -> Path:
-    return get_semantic_paths().metric_assign
+def active_catalog() -> str:
+    """The catalog lookups read now: :func:`use_catalog`'s, else the configured default."""
+    paths = get_semantic_paths()
+    name = _ACTIVE_CATALOG.get() or paths.default_catalog
+    if name not in paths.catalogs:
+        raise ValueError(f"unknown metric catalog {name!r}; configured: {sorted(paths.catalogs)}")
+    return name
+
+
+@contextmanager
+def use_catalog(name: str | None) -> Iterator[str]:
+    """Read catalog ``name`` inside the block (``None``: the configured default)."""
+    token = _ACTIVE_CATALOG.set(name or None)
+    try:
+        yield active_catalog()
+    finally:
+        _ACTIVE_CATALOG.reset(token)
+
+
+def catalog_files(catalog: str | None = None) -> tuple[CatalogFiles, ...]:
+    """The files of ``catalog`` (default: the active one), in merge order."""
+    catalogs = get_semantic_paths().catalogs
+    name = catalog or active_catalog()
+    if name not in catalogs:
+        raise ValueError(f"unknown metric catalog {name!r}; configured: {sorted(catalogs)}")
+    return catalogs[name]
+
+
+def clear_catalog_cache() -> None:
+    """Forget every loaded catalog and model (after the files or semantic.toml change)."""
+    for loader in (_load_roots, _load_members, _load_root_member_assign, _model_index, load_model):
+        loader.cache_clear()
 
 
 def _split_list(value: str) -> list[str]:
@@ -124,27 +167,46 @@ def _read_pipe_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f, delimiter="|"))
 
 
-@lru_cache(maxsize=1)
 def load_roots() -> dict[str, Root]:
-    return {
-        row["root_id"]: Root(
-            root_id=row["root_id"],
-            name_zh=row["root_zh"],
-            kind=row["kind"],
-            definition=row["definition"],
-            not_a=_split_list(row["not_a"]),
-            aliases=_split_list(row["aliases"]),
-        )
-        for row in _read_pipe_csv(roots_path())
-    }
+    """Roots of the active catalog."""
+    return _load_roots(active_catalog())
 
 
-@lru_cache(maxsize=1)
 def load_members() -> dict[str, list[Member]]:
-    members: dict[str, list[Member]] = defaultdict(list)
-    for row in _read_pipe_csv(members_path()):
-        members[row["root_id"]].append(
-            Member(
+    """Members of the active catalog, per root."""
+    return _load_members(active_catalog())
+
+
+def load_root_member_assign() -> tuple[
+    dict[str, tuple[str, list[MetricAssignment]]],
+    dict[tuple[str, str], list[MetricAssignment]],
+]:
+    """Model assignments of the active catalog; see :func:`_load_root_member_assign`."""
+    return _load_root_member_assign(active_catalog())
+
+
+@lru_cache(maxsize=None)
+def _load_roots(catalog: str) -> dict[str, Root]:
+    roots: dict[str, Root] = {}
+    for files in catalog_files(catalog):
+        for row in _read_pipe_csv(files.root):
+            roots[row["root_id"]] = Root(
+                root_id=row["root_id"],
+                name_zh=row["root_zh"],
+                kind=row["kind"],
+                definition=row["definition"],
+                not_a=_split_list(row["not_a"]),
+                aliases=_split_list(row["aliases"]),
+            )
+    return roots
+
+
+@lru_cache(maxsize=None)
+def _load_members(catalog: str) -> dict[str, list[Member]]:
+    members: dict[str, dict[str, Member]] = defaultdict(dict)
+    for files in catalog_files(catalog):
+        for row in _read_pipe_csv(files.member):
+            members[row["root_id"]][row["member_id"]] = Member(
                 root_id=row["root_id"],
                 member_id=row["member_id"],
                 name_zh=row["member_zh"],
@@ -155,27 +217,29 @@ def load_members() -> dict[str, list[Member]]:
                 attribution=row["attribution"],
                 aliases=_split_list(row["aliases"]),
             )
-        )
-    return dict(members)
+    return {root_id: list(by_id.values()) for root_id, by_id in members.items()}
 
 
-@lru_cache(maxsize=1)
-def load_root_member_assign() -> tuple[
+@lru_cache(maxsize=None)
+def _load_root_member_assign(catalog: str) -> tuple[
     dict[str, tuple[str, list[MetricAssignment]]],
     dict[tuple[str, str], list[MetricAssignment]],
 ]:
-    """Return ``(models, by_root_member)``.
+    """Return ``(models, by_root_member)`` for ``catalog``.
 
     ``models``: model name -> (model description, its metric assignments).
     ``by_root_member``: (root_id, member_id) -> assignments, sorted by
     ``related_ratio`` descending.
     """
-    with assign_path().open("r", encoding="utf-8") as f:
-        data = json.load(f)
+    entries: dict[str, dict[str, Any]] = {}
+    for files in catalog_files(catalog):
+        with files.assign.open("r", encoding="utf-8") as f:
+            for entry in json.load(f)["models"]:
+                entries[entry["model"]] = entry
 
     models: dict[str, tuple[str, list[MetricAssignment]]] = {}
     by_root_member: dict[tuple[str, str], list[MetricAssignment]] = defaultdict(list)
-    for entry in data["models"]:
+    for entry in entries.values():
         name = entry["model"]
         assignments = [
             MetricAssignment(
@@ -203,8 +267,8 @@ def load_root_member_assign() -> tuple[
 
 @lru_cache(maxsize=1)
 def _model_index() -> dict[str, Path]:
-    """Model name -> yml path, scanning ``models/<db>/*.yml``."""
-    return {p.stem: p for p in sorted(models_dir().glob("*/*.yml"))}
+    """Model name -> yml path, scanning ``<models dir>/<group>/<db>/*.yml``."""
+    return {p.stem: p for p in sorted(models_dir().glob("*/*/*.yml"))}
 
 
 @lru_cache(maxsize=None)
@@ -362,24 +426,30 @@ def search_metric_catalog_impl(
     }
 
 
-@register_tool(offload=False)
-@tool(
-    description=(
-        "Grep the curated metric catalog to resolve a user's metric to a "
-        "`root_id` and `member_id` before calling `find_models_metrics`.\n\n"
-        "- `scope=\"roots\"`: search metric roots (root_id, Chinese name, "
-        "definition, aliases). `not_a` lists roots that are commonly confused "
-        "with this one.\n"
-        "- `scope=\"members\"`: search the variants of a root (e.g. with/without "
-        "LTD, distinct vs. row count, lifecycle filters). Pass `root_id` to list "
-        "every member of that root; add `pattern` to narrow it.\n\n"
-        "`pattern` is a case-insensitive regex (falls back to a literal match), "
-        "matched against ids, Chinese names, definitions and aliases; try "
-        "English and Chinese synonyms (e.g. `gmv|成交`). Members come back with "
-        "the default member first.\n\n"
-        "Known root_ids: " + _root_catalog_line()
-    )
+def _search_description() -> str:
+    """``search_metric_catalog``'s description, listing the active catalog's root ids."""
+    return _SEARCH_DESCRIPTION + _root_catalog_line()
+
+
+_SEARCH_DESCRIPTION = (
+    "Grep the curated metric catalog to resolve a user's metric to a "
+    "`root_id` and `member_id` before calling `find_models_metrics`.\n\n"
+    "- `scope=\"roots\"`: search metric roots (root_id, Chinese name, "
+    "definition, aliases). `not_a` lists roots that are commonly confused "
+    "with this one.\n"
+    "- `scope=\"members\"`: search the variants of a root (e.g. with/without "
+    "LTD, distinct vs. row count, lifecycle filters). Pass `root_id` to list "
+    "every member of that root; add `pattern` to narrow it.\n\n"
+    "`pattern` is a case-insensitive regex (falls back to a literal match), "
+    "matched against ids, Chinese names, definitions and aliases; try "
+    "English and Chinese synonyms (e.g. `gmv|成交`). Members come back with "
+    "the default member first.\n\n"
+    "Known root_ids: "
 )
+
+
+@register_tool(offload=False)
+@tool(description=_search_description())
 def search_metric_catalog(
     pattern: str = "",
     scope: str = "roots",
@@ -390,6 +460,12 @@ def search_metric_catalog(
     return encode_tool_summary(search_metric_catalog_impl(pattern, scope, root_id, limit))
 
 
+def _tableau_meta(model: Model) -> dict[str, Any]:
+    meta = (model.spec.get("config") or {}).get("meta") or {}
+    tableau = meta.get("tableau")
+    return tableau if isinstance(tableau, dict) else {}
+
+
 def _card_for_model(model: Model, matches: list[MetricAssignment]) -> dict[str, Any] | None:
     from tahoepilot.rag.dbt.ingest import build_model_payload
     from tahoepilot.tools.rag.dbt_models import _hit_to_table_card_dict
@@ -397,9 +473,14 @@ def _card_for_model(model: Model, matches: list[MetricAssignment]) -> dict[str, 
     payload = build_model_payload(model=model.spec, yml_path=model.yml_path)
     if payload is None:
         return None
+    # A model without meta.hive_table (the Tableau semantic_bi views) is the table
+    # <db>.<model>, where <db> is the folder that holds its yml.
+    payload.setdefault("hive_table", f"{model.db}.{model.name}")
     best = max(a.related_ratio for a in matches)
     card = _hit_to_table_card_dict({"payload": {**payload, "chunk_type": "metric_catalog"}, "score": best})
     card["related_ratio"] = best
+    # A Tableau model reads these Hive tables (its SQL inlines them); empty for Hive models.
+    card["source_tables"] = list(_tableau_meta(model).get("physical_tables") or [])
     card["matched_metrics"] = [
         {
             "metric": a.metric,
@@ -468,6 +549,7 @@ def _staging_ref(card: dict[str, Any]) -> dict[str, Any]:
         "name": card.get("name", ""),
         "related_ratio": card.get("related_ratio"),
         "physical_tables": card.get("physical_tables", []),
+        **({"source_tables": card["source_tables"]} if card.get("source_tables") else {}),
         "description": (card.get("description") or "")[:400],
         "usage": (card.get("usage") or "")[:400],
         "agg_time_dimension": card.get("agg_time_dimension", ""),
@@ -577,3 +659,47 @@ def describe_metric_models(root_id: str, member_id: str, limit: int = 8) -> str:
 
 
 TOOLS = [search_metric_catalog, find_models_metrics, describe_metric_models]
+CATALOG_TOOL_NAMES = frozenset(t.name for t in TOOLS)
+
+
+def metric_catalog_tools(catalog: str) -> list[BaseTool]:
+    """The catalog tools, same names and arguments, always reading ``catalog``.
+
+    For a run that must use another catalog than ``semantic.toml``'s
+    ``metric_catalog`` (an eval batch on ``hive``, ``bi`` or ``mixed``).
+    """
+    if catalog not in catalog_names():
+        raise ValueError(f"unknown metric catalog {catalog!r}; configured: {catalog_names()}")
+
+    def _search(pattern: str = "", scope: str = "roots", root_id: str = "", limit: int = 20) -> str:
+        with use_catalog(catalog):
+            return search_metric_catalog.func(pattern, scope, root_id, limit)
+
+    def _find(
+        root_id: str,
+        member_id: str,
+        limit: int = 8,
+        runtime: ToolRuntime = None,  # type: ignore[assignment]
+    ) -> Command:
+        with use_catalog(catalog):
+            return find_models_metrics.func(root_id, member_id, limit, runtime)
+
+    def _describe(root_id: str, member_id: str, limit: int = 8) -> str:
+        with use_catalog(catalog):
+            return describe_metric_models.func(root_id, member_id, limit)
+
+    with use_catalog(catalog):
+        search_description = _search_description()
+    return [
+        StructuredTool.from_function(_search, name=search_metric_catalog.name, description=search_description),
+        StructuredTool.from_function(_find, name=find_models_metrics.name, description=find_models_metrics.description),
+        StructuredTool.from_function(
+            _describe, name=describe_metric_models.name, description=describe_metric_models.description
+        ),
+    ]
+
+
+def pin_metric_catalog(tools: list[BaseTool], catalog: str) -> list[BaseTool]:
+    """``tools`` with each catalog tool replaced by its ``catalog``-pinned twin."""
+    pinned = {t.name: t for t in metric_catalog_tools(catalog)}
+    return [pinned.get(t.name, t) for t in tools]

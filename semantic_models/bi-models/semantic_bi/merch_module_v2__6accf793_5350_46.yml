@@ -1,0 +1,317 @@
+version: 2
+
+models:
+  - name: merch_module_v2__6accf793_5350_46
+    description: >
+      Merchandising module performance logical view for Merchandising /
+      Merchandising Dashboard - New / Custom SQL Query (merch_module_v2).
+      Grain is one row per (dt, client, country_code, module, page) with
+      pre-aggregated sums of impressions, clicks, a2c, gmv, revenue, orders,
+      and quantity. Module labels are normalized to Product Tray / Tabbed
+      Module / Collection Feed; country_code is uppercased. Points at
+      merch_campaign_summary_v4 via ref(); does not rewrite the Hive
+      physical model.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Merchandising Dashboard - New
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,89448b12-3c93-1640-002f-e5193716f31f,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchandising/merchandising_dashboard_new/merch_module_v2__6accf793_5350_46.json
+          physical_tables:
+            - consumer.merch_campaign_summary_v4
+          hive_models:
+            - merch_campaign_summary_v4
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, client, country_code, module, page). Upstream
+          daily grain (collection × client × country × module × page × dt)
+          is rolled up across collection_id. Measures are pre-aggregated
+          daily sums at this extract grain; refresh_time is
+          current_timestamp at query time.
+        usage: >
+          Filter metric_time / dt first (Pacific metrics day; ~2-day lag).
+          Example group-by: dt, week_start, client, country_code, module,
+          page. Summing pre-aggregated measure columns matches Custom SQL;
+          ratio / derived metrics recompute from those sums. Date Range and
+          client (group) alias the same columns as Date / client.
+        query_time_group_by:
+          - dt
+          - week_start
+          - client
+          - country_code
+          - module
+          - page
+        parity_notes:
+          - >
+            Matched view.sql GROUP BY dt, client, upper(country_code),
+            normalized module CASE, page with SUM of engagement /
+            monetization columns and CURRENT_TIMESTAMP as refresh_time.
+          - >
+            No joins — single ref('merch_campaign_summary_v4'). Pre-aggregated
+            extract grain preserved so MetricFlow sum of measure columns
+            matches Tableau when re-grouped; ratios (A2CR, AIV, CTR,
+            Checkout Rate) and derived rates (RPM GMV/Revenue, Conversion
+            rate with 1000×) recompute from those sums.
+          - >
+            Module CASE matches view.sql / Hive module_name: Product Tray,
+            Tabbed Module, Collection Feed, else passthrough.
+          - >
+            weekstart is Tableau DATETRUNC('week', dt, 'Monday') — exposed
+            as week_start = cast(date_trunc('week', dt) as date) (Trino
+            Monday week); granularity week. Functionally dependent on dt
+            so GROUP BY including week_start does not change extract grain.
+          - >
+            Funnel Metrics Data date = MAX(dt); GMV Data date =
+            MAX(dt) where gmv is not null — simple max metrics on this
+            model.
+          - >
+            Date Range and client (group) map to the same columns as Date
+            (dt) and client; not duplicated as separate dimensions.
+          - >
+            Commented alternate from consumer.merch_campaign_summary in
+            view.sql is inactive; catalog physical_tables points at v4 only.
+          - >
+            Upstream Hive dt is DATE (Pacific metrics day); day granularity.
+    semantic_model:
+      enabled: true
+      name: merch_module_v2_6accf793_5350_46
+    agg_time_dimension: dt
+    primary_entity: merch_module_v2_slice
+
+    columns:
+      - name: dt
+        description: >
+          Metrics calendar day from merch_campaign_summary_v4 (Pacific
+          metrics day). Day-grain aggregation time; slice key with client,
+          country_code, module, and page.
+        granularity: day
+        dimension:
+          type: time
+          label: Date
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / device platform code (androidapp, iosapp, ipadapp,
+          mobileweb, web, ...). Catalog client (group) uses the same column.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          ISO-style country code uppercased in the view (upper(country_code)
+          from the Hive wrapper).
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: module
+        description: >
+          Normalized merchandising module label: Product Tray, Tabbed Module,
+          Collection Feed, or upstream passthrough.
+        dimension:
+          type: categorical
+          label: module
+
+      - name: page
+        description: >
+          Page surface (HomePage, CollectionPage, DealsPage, CategoryPage, ...).
+        dimension:
+          type: categorical
+          label: page
+
+      - name: week_start
+        description: >
+          Monday week start of dt — Tableau DATETRUNC('week', Date,
+          'Monday'). Trino date_trunc('week', dt) starts Monday. Week grain.
+        granularity: week
+        dimension:
+          type: time
+          label: weekstart
+
+      - name: refresh_time
+        description: >
+          Extract refresh timestamp (CURRENT_TIMESTAMP from view.sql). Same
+          value for all rows of a given query execution.
+        dimension:
+          type: categorical
+          label: refresh_time
+
+      - name: num_product_impression
+        description: >
+          Pre-aggregated sum of product impression event counts for this
+          (dt, client, country_code, module, page) slice.
+
+      - name: num_product_click
+        description: >
+          Pre-aggregated sum of product click event counts for this slice.
+
+      - name: a2c
+        description: >
+          Pre-aggregated sum of add-to-cart event counts for this slice.
+
+      - name: gmv
+        description: >
+          Pre-aggregated sum of click-attributed GMV for this slice.
+
+      - name: revenue
+        description: >
+          Pre-aggregated sum of click-attributed marketplace raw revenue
+          for this slice.
+
+      - name: orders
+        description: >
+          Pre-aggregated sum of click-attributed order counts for this slice.
+
+      - name: quantity
+        description: >
+          Pre-aggregated sum of click-attributed item quantities for this
+          slice.
+
+    metrics:
+      - name: impression
+        type: simple
+        label: Impression
+        description: >
+          Sum of pre-aggregated product impression counts at extract grain.
+        agg: sum
+        expr: num_product_impression
+        fill_nulls_with: 0
+
+      - name: clicks
+        type: simple
+        label: Clicks
+        description: >
+          Sum of pre-aggregated product click counts at extract grain.
+        agg: sum
+        expr: num_product_click
+        fill_nulls_with: 0
+
+      - name: a2c
+        type: simple
+        label: a2c
+        description: >
+          Sum of pre-aggregated add-to-cart counts at extract grain.
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of pre-aggregated click-attributed GMV at extract grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: >
+          Sum of pre-aggregated click-attributed revenue at extract grain.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: orders
+        description: >
+          Sum of pre-aggregated click-attributed order counts at extract
+          grain.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of pre-aggregated click-attributed quantities at extract
+          grain.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: funnel_metrics_data_date
+        type: simple
+        label: Funnel Metrics Data date
+        description: >
+          MAX(dt) — latest metrics day present in the queried slice
+          (Tableau Funnel Metrics Data date).
+        agg: max
+        expr: dt
+
+      - name: gmv_data_date
+        type: simple
+        label: GMV Data date
+        description: >
+          MAX(dt) where gmv is not null — latest metrics day with non-null
+          GMV in the queried slice (Tableau GMV Data date).
+        agg: max
+        expr: "case when gmv is not null then dt end"
+
+      - name: a2cr
+        type: ratio
+        label: A2CR
+        description: SUM(a2c) / SUM(num_product_click).
+        numerator: a2c
+        denominator: clicks
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: SUM(gmv) / SUM(quantity).
+        numerator: gmv
+        denominator: quantity
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: SUM(num_product_click) / SUM(num_product_impression).
+        numerator: clicks
+        denominator: impression
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: SUM(orders) / SUM(a2c).
+        numerator: orders
+        denominator: a2c
+
+      - name: rpm_gmv
+        type: derived
+        label: RPM (GMV/1K Imp)
+        description: >
+          1000 * SUM(gmv) / SUM(num_product_impression) — GMV per thousand
+          impressions.
+        expr: gmv * 1000.0 / nullif(impression, 0)
+        input_metrics:
+          - name: gmv
+          - name: impression
+
+      - name: rpm_revenue
+        type: derived
+        label: RPM (Revenue/1K Imp)
+        description: >
+          1000 * SUM(revenue) / SUM(num_product_impression) — revenue per
+          thousand impressions.
+        expr: revenue * 1000.0 / nullif(impression, 0)
+        input_metrics:
+          - name: revenue
+          - name: impression
+
+      - name: conversion_rate
+        type: derived
+        label: Conversion rate
+        description: >
+          1000 * SUM(orders) / SUM(num_product_impression) — orders per
+          thousand impressions.
+        expr: orders * 1000.0 / nullif(impression, 0)
+        input_metrics:
+          - name: orders
+          - name: impression

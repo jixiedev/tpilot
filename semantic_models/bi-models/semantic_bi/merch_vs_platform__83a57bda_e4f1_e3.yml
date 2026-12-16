@@ -1,0 +1,625 @@
+version: 2
+
+models:
+  - name: merch_vs_platform__83a57bda_e4f1_e3
+    description: >
+      Merch vs platform daily comparison logical view for Merchandising /
+      Merchandising Dashboard - New / Custom SQL Query (merch_vs_platform).
+      Grain is one row per dt with pre-aggregated merch module metrics
+      (overall + tabbed_module / product_tray / banner / merchpage_feed /
+      category_top_nav_icon slices), platform impression/click, platform
+      GMV/orders, homepage impression/click, and MFP GMV. Points at Hive
+      refs via ref(); does not rewrite physical models.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Merchandising Dashboard - New
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,c3a57bc7-4c09-00c9-213c-efaa6e46849d,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchandising/merchandising_dashboard_new/merch_vs_platform__83a57bda_e4f1_e3.json
+          physical_tables:
+            - consumer.merch_campaign_summary_v4
+            - consumer.mfp_pid_gmv
+            - core_data.fct_transaction_variations
+            - wish.feed_tile_interactions_detail
+          hive_models:
+            - merch_campaign_summary_v4
+            - mfp_pid_gmv
+            - fct_transaction_variations
+            - feed_tile_interactions_detail
+        timezone: America/Los_Angeles
+        grain: >
+          One row per dt. Merch metrics are daily sums from
+          merch_campaign_summary_v4 (rolled across collection/client/
+          country/module/page). Platform and homepage engagement are daily
+          event counts from feed_tile_interactions_detail. Platform GMV is
+          daily sum(gmv_variation); platform_orders is daily
+          count(distinct order_id). MFP GMV is daily sum(gmv) from
+          mfp_pid_gmv. Measures are pre-aggregated at day grain; MetricFlow
+          sum of measure columns matches Tableau when re-grouped by day
+          ranges.
+        usage: >
+          Filter metric_time / dt first (Pacific metrics day). Example
+          group-by: dt. Summing pre-aggregated measure columns matches
+          Custom SQL; ratio metrics (Click %, GMV %, Impression %, MFP
+          GMV%, Merch/Platform/Homepage Item CTR) recompute from those
+          sums. Apply dt >= '2023-08-01' at query time to match the
+          Tableau extract window on platform/homepage/GMV CTEs.
+        query_time_filters:
+          - "dt >= '2023-08-01' (extract window on platform_imp, platform_gmv, homepage_imp in view.sql)"
+        query_time_group_by:
+          - dt
+        parity_notes:
+          - >
+            Matched view.sql CTE structure: merch_module_metrics (daily
+            module CASE sums) LEFT JOIN platform_imp / platform_gmv /
+            homepage_imp / mfp_gmv on dt. Final SELECT lists columns
+            explicitly (no SELECT *).
+          - >
+            Omitted extract windows dt >= '2023-08-01' on platform_imp,
+            platform_gmv, and homepage_imp — left as query-time filters.
+            Merch and MFP CTEs have no date filter in view.sql.
+          - >
+            Business filters kept: module_id not in ('4','6');
+            is_temporary_user / likely_bot false-or-null; homepage
+            page_type = 'Home'. Hive wrapper exposes likely_bot and
+            is_temporary_user as varchar ('true'/'false'/null), so
+            comparisons use = 'false' instead of = FALSE (same semantics
+            as the Hive model's feed_tile_non_bot_events filter).
+          - >
+            platform_orders is pre-aggregated daily count(distinct
+            order_id). Summing across days matches Tableau SUM of the
+            extract column; it is not a global distinct across the range.
+          - >
+            Joins are 1:1 on dt after each CTE aggregates to day grain —
+            no fan-out of measure columns.
+          - >
+            Commented alternate sources (sweeper.feed_tile_interactions,
+            consumer.merch_campaign_summary) in view.sql are inactive;
+            catalog physical_tables points at the active tables only.
+          - >
+            Upstream Hive dt columns are DATE (Pacific metrics /
+            partition day); day granularity.
+    semantic_model:
+      enabled: true
+      name: merch_vs_platform_83a57bda_e4f1_e3
+    agg_time_dimension: dt
+    primary_entity: merch_vs_platform_day
+
+    columns:
+      - name: dt
+        description: >
+          Metrics calendar day (Pacific). Day-grain aggregation time and
+          sole slice key for this extract.
+        granularity: day
+        dimension:
+          type: time
+          label: Date
+          is_partition: true
+
+      - name: merch_impression
+        description: >
+          Pre-aggregated daily sum of merch product impressions across all
+          modules.
+
+      - name: merch_click
+        description: >
+          Pre-aggregated daily sum of merch product clicks across all
+          modules.
+
+      - name: merch_a2c
+        description: >
+          Pre-aggregated daily sum of merch add-to-cart counts across all
+          modules.
+
+      - name: merch_gmv
+        description: >
+          Pre-aggregated daily sum of merch click-attributed GMV across all
+          modules.
+
+      - name: merch_orders
+        description: >
+          Pre-aggregated daily sum of merch click-attributed orders across
+          all modules.
+
+      - name: tabbed_module_impression
+        description: >
+          Daily sum of product impressions where module in
+          ('tabbed_module', 'Tabbed Module').
+
+      - name: tabbed_module_click
+        description: >
+          Daily sum of product clicks where module in
+          ('tabbed_module', 'Tabbed Module').
+
+      - name: tabbed_module_a2c
+        description: >
+          Daily sum of a2c where module in
+          ('tabbed_module', 'Tabbed Module').
+
+      - name: tabbed_module_gmv
+        description: >
+          Daily sum of GMV where module in
+          ('tabbed_module', 'Tabbed Module').
+
+      - name: tabbed_module_orders
+        description: >
+          Daily sum of orders where module in
+          ('tabbed_module', 'Tabbed Module').
+
+      - name: product_tray_impression
+        description: >
+          Daily sum of product impressions where module in
+          ('trending_favorites', 'product_tray', 'Product Tray').
+
+      - name: product_tray_click
+        description: >
+          Daily sum of product clicks where module in
+          ('trending_favorites', 'product_tray', 'Product Tray').
+
+      - name: product_tray_a2c
+        description: >
+          Daily sum of a2c where module in
+          ('trending_favorites', 'product_tray', 'Product Tray').
+
+      - name: product_tray_gmv
+        description: >
+          Daily sum of GMV where module in
+          ('trending_favorites', 'product_tray', 'Product Tray').
+
+      - name: product_tray_orders
+        description: >
+          Daily sum of orders where module in
+          ('trending_favorites', 'product_tray', 'Product Tray').
+
+      - name: banner_impression
+        description: >
+          Daily sum of product impressions where module =
+          'new_top_promo_banner'.
+
+      - name: banner_click
+        description: >
+          Daily sum of product clicks where module =
+          'new_top_promo_banner'.
+
+      - name: banner_a2c
+        description: >
+          Daily sum of a2c where module = 'new_top_promo_banner'.
+
+      - name: banner_gmv
+        description: >
+          Daily sum of GMV where module = 'new_top_promo_banner'.
+
+      - name: banner_orders
+        description: >
+          Daily sum of orders where module = 'new_top_promo_banner'.
+
+      - name: merchpage_feed_impression
+        description: >
+          Daily sum of product impressions where module in
+          ('merchpage_feed', 'feed_tile').
+
+      - name: merchpage_feed_click
+        description: >
+          Daily sum of product clicks where module in
+          ('merchpage_feed', 'feed_tile').
+
+      - name: merchpage_feed_a2c
+        description: >
+          Daily sum of a2c where module in
+          ('merchpage_feed', 'feed_tile').
+
+      - name: merchpage_feed_gmv
+        description: >
+          Daily sum of GMV where module in
+          ('merchpage_feed', 'feed_tile').
+
+      - name: merchpage_feed_orders
+        description: >
+          Daily sum of orders where module in
+          ('merchpage_feed', 'feed_tile').
+
+      - name: category_top_nav_icon_impression
+        description: >
+          Daily sum of product impressions where module = 'top_nav_icon'.
+
+      - name: category_top_nav_icon_click
+        description: >
+          Daily sum of product clicks where module = 'top_nav_icon'.
+
+      - name: category_top_nav_icon_a2c
+        description: >
+          Daily sum of a2c where module = 'top_nav_icon'.
+
+      - name: category_top_nav_icon_gmv
+        description: >
+          Daily sum of GMV where module = 'top_nav_icon'.
+
+      - name: category_top_nav_icon_orders
+        description: >
+          Daily sum of orders where module = 'top_nav_icon'.
+
+      - name: platform_impression
+        description: >
+          Daily count of non-bot, non-temporary feed-tile impression events
+          (module_id not in 4/6).
+
+      - name: platform_click
+        description: >
+          Daily count of non-bot, non-temporary feed-tile click events
+          (module_id not in 4/6).
+
+      - name: platform_gmv
+        description: >
+          Daily sum of gmv_variation from fct_transaction_variations.
+
+      - name: platform_orders
+        description: >
+          Daily count(distinct order_id) from fct_transaction_variations.
+          Pre-aggregated at day grain.
+
+      - name: homepage_impression
+        description: >
+          Daily count of non-bot, non-temporary feed-tile impression events
+          on page_type = 'Home' (module_id not in 4/6).
+
+      - name: homepage_click
+        description: >
+          Daily count of non-bot, non-temporary feed-tile click events on
+          page_type = 'Home' (module_id not in 4/6).
+
+      - name: mfp_gmv
+        description: >
+          Daily sum of MFP product GMV from mfp_pid_gmv.
+
+    metrics:
+      - name: merch_impression
+        type: simple
+        label: merch_impression
+        description: Sum of pre-aggregated daily merch impressions.
+        agg: sum
+        expr: merch_impression
+        fill_nulls_with: 0
+
+      - name: merch_click
+        type: simple
+        label: merch_click
+        description: Sum of pre-aggregated daily merch clicks.
+        agg: sum
+        expr: merch_click
+        fill_nulls_with: 0
+
+      - name: merch_a2c
+        type: simple
+        label: merch_a2c
+        description: Sum of pre-aggregated daily merch a2c.
+        agg: sum
+        expr: merch_a2c
+        fill_nulls_with: 0
+
+      - name: merch_gmv
+        type: simple
+        label: merch_gmv
+        description: Sum of pre-aggregated daily merch GMV.
+        agg: sum
+        expr: merch_gmv
+        fill_nulls_with: 0
+
+      - name: merch_orders
+        type: simple
+        label: merch_orders
+        description: Sum of pre-aggregated daily merch orders.
+        agg: sum
+        expr: merch_orders
+        fill_nulls_with: 0
+
+      - name: tabbed_module_impression
+        type: simple
+        label: tabbed_module_impression
+        description: Sum of pre-aggregated daily tabbed-module impressions.
+        agg: sum
+        expr: tabbed_module_impression
+        fill_nulls_with: 0
+
+      - name: tabbed_module_click
+        type: simple
+        label: tabbed_module_click
+        description: Sum of pre-aggregated daily tabbed-module clicks.
+        agg: sum
+        expr: tabbed_module_click
+        fill_nulls_with: 0
+
+      - name: tabbed_module_a2c
+        type: simple
+        label: tabbed_module_a2c
+        description: Sum of pre-aggregated daily tabbed-module a2c.
+        agg: sum
+        expr: tabbed_module_a2c
+        fill_nulls_with: 0
+
+      - name: tabbed_module_gmv
+        type: simple
+        label: tabbed_module_gmv
+        description: Sum of pre-aggregated daily tabbed-module GMV.
+        agg: sum
+        expr: tabbed_module_gmv
+        fill_nulls_with: 0
+
+      - name: tabbed_module_orders
+        type: simple
+        label: tabbed_module_orders
+        description: Sum of pre-aggregated daily tabbed-module orders.
+        agg: sum
+        expr: tabbed_module_orders
+        fill_nulls_with: 0
+
+      - name: product_tray_impression
+        type: simple
+        label: product_tray_impression
+        description: Sum of pre-aggregated daily product-tray impressions.
+        agg: sum
+        expr: product_tray_impression
+        fill_nulls_with: 0
+
+      - name: product_tray_click
+        type: simple
+        label: product_tray_click
+        description: Sum of pre-aggregated daily product-tray clicks.
+        agg: sum
+        expr: product_tray_click
+        fill_nulls_with: 0
+
+      - name: product_tray_a2c
+        type: simple
+        label: product_tray_a2c
+        description: Sum of pre-aggregated daily product-tray a2c.
+        agg: sum
+        expr: product_tray_a2c
+        fill_nulls_with: 0
+
+      - name: product_tray_gmv
+        type: simple
+        label: product_tray_gmv
+        description: Sum of pre-aggregated daily product-tray GMV.
+        agg: sum
+        expr: product_tray_gmv
+        fill_nulls_with: 0
+
+      - name: product_tray_orders
+        type: simple
+        label: product_tray_orders
+        description: Sum of pre-aggregated daily product-tray orders.
+        agg: sum
+        expr: product_tray_orders
+        fill_nulls_with: 0
+
+      - name: banner_impression
+        type: simple
+        label: banner_impression
+        description: Sum of pre-aggregated daily banner impressions.
+        agg: sum
+        expr: banner_impression
+        fill_nulls_with: 0
+
+      - name: banner_click
+        type: simple
+        label: banner_click
+        description: Sum of pre-aggregated daily banner clicks.
+        agg: sum
+        expr: banner_click
+        fill_nulls_with: 0
+
+      - name: banner_a2c
+        type: simple
+        label: banner_a2c
+        description: Sum of pre-aggregated daily banner a2c.
+        agg: sum
+        expr: banner_a2c
+        fill_nulls_with: 0
+
+      - name: banner_gmv
+        type: simple
+        label: banner_gmv
+        description: Sum of pre-aggregated daily banner GMV.
+        agg: sum
+        expr: banner_gmv
+        fill_nulls_with: 0
+
+      - name: banner_orders
+        type: simple
+        label: banner_orders
+        description: Sum of pre-aggregated daily banner orders.
+        agg: sum
+        expr: banner_orders
+        fill_nulls_with: 0
+
+      - name: merchpage_feed_impression
+        type: simple
+        label: merchpage_feed_impression
+        description: Sum of pre-aggregated daily merchpage-feed impressions.
+        agg: sum
+        expr: merchpage_feed_impression
+        fill_nulls_with: 0
+
+      - name: merchpage_feed_click
+        type: simple
+        label: merchpage_feed_click
+        description: Sum of pre-aggregated daily merchpage-feed clicks.
+        agg: sum
+        expr: merchpage_feed_click
+        fill_nulls_with: 0
+
+      - name: merchpage_feed_a2c
+        type: simple
+        label: merchpage_feed_a2c
+        description: Sum of pre-aggregated daily merchpage-feed a2c.
+        agg: sum
+        expr: merchpage_feed_a2c
+        fill_nulls_with: 0
+
+      - name: merchpage_feed_gmv
+        type: simple
+        label: merchpage_feed_gmv
+        description: Sum of pre-aggregated daily merchpage-feed GMV.
+        agg: sum
+        expr: merchpage_feed_gmv
+        fill_nulls_with: 0
+
+      - name: merchpage_feed_orders
+        type: simple
+        label: merchpage_feed_orders
+        description: Sum of pre-aggregated daily merchpage-feed orders.
+        agg: sum
+        expr: merchpage_feed_orders
+        fill_nulls_with: 0
+
+      - name: category_top_nav_icon_impression
+        type: simple
+        label: category_top_nav_icon_impression
+        description: >
+          Sum of pre-aggregated daily category top-nav icon impressions.
+        agg: sum
+        expr: category_top_nav_icon_impression
+        fill_nulls_with: 0
+
+      - name: category_top_nav_icon_click
+        type: simple
+        label: category_top_nav_icon_click
+        description: >
+          Sum of pre-aggregated daily category top-nav icon clicks.
+        agg: sum
+        expr: category_top_nav_icon_click
+        fill_nulls_with: 0
+
+      - name: category_top_nav_icon_a2c
+        type: simple
+        label: category_top_nav_icon_a2c
+        description: Sum of pre-aggregated daily category top-nav icon a2c.
+        agg: sum
+        expr: category_top_nav_icon_a2c
+        fill_nulls_with: 0
+
+      - name: category_top_nav_icon_gmv
+        type: simple
+        label: category_top_nav_icon_gmv
+        description: Sum of pre-aggregated daily category top-nav icon GMV.
+        agg: sum
+        expr: category_top_nav_icon_gmv
+        fill_nulls_with: 0
+
+      - name: category_top_nav_icon_orders
+        type: simple
+        label: category_top_nav_icon_orders
+        description: >
+          Sum of pre-aggregated daily category top-nav icon orders.
+        agg: sum
+        expr: category_top_nav_icon_orders
+        fill_nulls_with: 0
+
+      - name: platform_impression
+        type: simple
+        label: platform_impression
+        description: Sum of pre-aggregated daily platform impressions.
+        agg: sum
+        expr: platform_impression
+        fill_nulls_with: 0
+
+      - name: platform_click
+        type: simple
+        label: platform_click
+        description: Sum of pre-aggregated daily platform clicks.
+        agg: sum
+        expr: platform_click
+        fill_nulls_with: 0
+
+      - name: platform_gmv
+        type: simple
+        label: platform_gmv
+        description: Sum of pre-aggregated daily platform GMV.
+        agg: sum
+        expr: platform_gmv
+        fill_nulls_with: 0
+
+      - name: platform_orders
+        type: simple
+        label: platform_orders
+        description: >
+          Sum of pre-aggregated daily distinct order counts (not a global
+          distinct across the query range).
+        agg: sum
+        expr: platform_orders
+        fill_nulls_with: 0
+
+      - name: homepage_impression
+        type: simple
+        label: homepage_impression
+        description: Sum of pre-aggregated daily homepage impressions.
+        agg: sum
+        expr: homepage_impression
+        fill_nulls_with: 0
+
+      - name: homepage_click
+        type: simple
+        label: homepage_click
+        description: Sum of pre-aggregated daily homepage clicks.
+        agg: sum
+        expr: homepage_click
+        fill_nulls_with: 0
+
+      - name: mfp_gmv
+        type: simple
+        label: mfp_gmv
+        description: Sum of pre-aggregated daily MFP GMV.
+        agg: sum
+        expr: mfp_gmv
+        fill_nulls_with: 0
+
+      - name: click_pct
+        type: ratio
+        label: Click %
+        description: SUM(merch_click) / SUM(platform_click).
+        numerator: merch_click
+        denominator: platform_click
+
+      - name: gmv_pct
+        type: ratio
+        label: GMV %
+        description: SUM(merch_gmv) / SUM(platform_gmv).
+        numerator: merch_gmv
+        denominator: platform_gmv
+
+      - name: homepage_item_ctr
+        type: ratio
+        label: Homepage Item CTR
+        description: SUM(homepage_click) / SUM(homepage_impression).
+        numerator: homepage_click
+        denominator: homepage_impression
+
+      - name: impression_pct
+        type: ratio
+        label: Impression %
+        description: SUM(merch_impression) / SUM(platform_impression).
+        numerator: merch_impression
+        denominator: platform_impression
+
+      - name: mfp_gmv_pct
+        type: ratio
+        label: MFP GMV%
+        description: SUM(mfp_gmv) / SUM(platform_gmv).
+        numerator: mfp_gmv
+        denominator: platform_gmv
+
+      - name: merch_item_ctr
+        type: ratio
+        label: Merch Item CTR
+        description: SUM(merch_click) / SUM(merch_impression).
+        numerator: merch_click
+        denominator: merch_impression
+
+      - name: platform_item_ctr
+        type: ratio
+        label: Platform Item CTR
+        description: SUM(platform_click) / SUM(platform_impression).
+        numerator: platform_click
+        denominator: platform_impression

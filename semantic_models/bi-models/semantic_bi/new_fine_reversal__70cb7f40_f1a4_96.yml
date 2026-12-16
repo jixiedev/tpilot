@@ -1,0 +1,218 @@
+version: 2
+
+models:
+  - name: new_fine_reversal__70cb7f40_f1a4_96
+    description: >
+      Fine-reversal logical view for Merchant Payable / Monthly Merchant
+      Fines for Jessica / custom_sql_query. One row per merchant fine
+      (fine_id) from analytics.master_fine_creation, with wish_owned flag
+      and month/day truncations matching the Custom SQL group keys.
+      Catalog view.sql rolls to creation_pst × fine_type × local_currency ×
+      merchant_payment_pst × infraction_subreason × wish_owned ×
+      reversal_time with SUM(amounts); MetricFlow reproduces that via
+      group-by + sum.
+    config:
+      meta:
+        tableau:
+          project: Merchant Payable
+          workbook: Monthly Merchant Fines for Jessica
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ff3a5da2-0196-bed9-8392-3c61db6669c7,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_payable/monthly_merchant_fines_for_jessica/new_fine_reversal__70cb7f40_f1a4_96.json
+          physical_tables:
+            - analytics.master_fine_creation
+          hive_models:
+            - master_fine_creation
+        timezone: America/Los_Angeles
+        grain: >
+          One row per merchant fine (fine_id). Catalog view.sql is one row
+          per (creation_pst month, fine_type, local_currency,
+          merchant_payment_pst month, infraction_subreason, wish_owned,
+          reversal_time day); MetricFlow rollup by those dimensions
+          reproduces that grain for sum metrics.
+        usage: >
+          Group by metric_time__month (creation_pst) plus fine_type,
+          local_currency, merchant_payment_pst, infraction_subreason,
+          wish_owned, and/or reversal_time to match the Custom SQL grain.
+        query_time_group_by:
+          - creation_pst
+          - fine_type
+          - local_currency
+          - merchant_payment_pst
+          - infraction_subreason
+          - wish_owned
+          - reversal_time
+        parity_notes:
+          - "Omitted view.sql base GROUP BY (all-column dedup) and final SUM GROUP BY; finer fine_id grain for MetricFlow rollup (Hive grain is already one row per fine_id)."
+          - "creation_pst = date_trunc('month', creation_day) — month-start date equivalent to substr(creation_time_pst, 1, 7); granularity month (not day)."
+          - "merchant_payment_pst = date_trunc('month', merchant_payment_day) when paid, else null — equivalent to substr(merchant_payment_time_pst, 1, 7); granularity month."
+          - "reversal_time = reversal_day (cast substr(reversal_time_pst, 1, 10)) — day grain; null when never reversed."
+          - "wish_owned CASE merchant_id IN (wish-owned id list) THEN 'x' ELSE '' preserved exactly from view.sql (duplicate id 5dcda67e8b4e8e29077ef4b0 left as in catalog)."
+          - "Number of Records = 1 → number_of_records (sum 1) at queried grain; at extract grain this counts fines in each bucket after group-by, not the number of extract groups."
+          - "Amount measures are SUM at fine grain; match view.sql SUM(*) when grouped by the seven Custom SQL keys."
+    semantic_model:
+      enabled: true
+      name: new_fine_reversal_70cb7f40_f1a4_96
+    agg_time_dimension: creation_pst
+
+    columns:
+      - name: fine_id
+        description: >
+          Unique merchant fine identifier. Natural primary key; one fine
+          per row in this view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: fine
+          description: One merchant fine row in this fine-reversal view.
+
+      - name: merchant_id
+        description: Merchant account charged for the fine (wish_owned key).
+        entity:
+          type: foreign
+          name: merchant
+
+      - name: creation_pst
+        description: >
+          Month start of fine creation in America/Los_Angeles
+          (date_trunc of creation_day). Catalog creation_pst /
+          substr(creation_time_pst, 1, 7). Default metric time.
+        granularity: month
+        dimension:
+          type: time
+          label: creation_pst
+
+      - name: merchant_payment_pst
+        description: >
+          Month start of merchant payment / collection in
+          America/Los_Angeles when paid; null when unpaid. Catalog
+          merchant_payment_pst / substr(merchant_payment_time_pst, 1, 7).
+        granularity: month
+        dimension:
+          type: time
+          label: merchant_payment_pst
+
+      - name: reversal_time
+        description: >
+          Reversal calendar day in America/Los_Angeles
+          (SUBSTR(reversal_time_pst, 1, 10)); null when never reversed.
+        granularity: day
+        dimension:
+          type: time
+          label: reversal_time
+
+      - name: fine_type
+        description: Human-readable fine / fee / settlement category.
+        dimension:
+          type: categorical
+          label: fine_type
+
+      - name: local_currency
+        description: ISO 4217 currency code of localized fine amounts.
+        dimension:
+          type: categorical
+          label: local_currency
+
+      - name: infraction_subreason
+        description: >
+          Merchant-facing warning reason text for Dep Infraction fines;
+          null for other fine types.
+        dimension:
+          type: categorical
+          label: infraction_subreason
+
+      - name: wish_owned
+        description: >
+          'x' when merchant_id is in the wish-owned merchant id list from
+          view.sql; empty string otherwise.
+        dimension:
+          type: categorical
+          label: wish_owned
+
+      - name: local_initial_amount
+        description: >
+          Original fine amount at creation in local currency. Sum across
+          group-by to match view.sql SUM(local_initial_amount).
+
+      - name: local_amount
+        description: >
+          Current outstanding / remaining fine amount in local currency.
+          Sum to match view.sql SUM(local_amount).
+
+      - name: local_reversal_before
+        description: >
+          Portion reversed before payment deduction, in local currency.
+          Sum to match view.sql SUM(local_reversal_before).
+
+      - name: local_reversal_after
+        description: >
+          Portion reversed after payment deduction, in local currency.
+          Sum to match view.sql SUM(local_reversal_after).
+
+      - name: reversal_amount
+        description: >
+          Total USD reversal amount applied to the fine. Sum to match
+          view.sql SUM(reversal_amount).
+
+    metrics:
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at the queried grain (Tableau Number of Records = 1).
+          With group-by matching the Custom SQL keys this counts fines in
+          each bucket, not the number of extract groups.
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: local_initial_amount
+        type: simple
+        label: local_initial_amount
+        description: >
+          Sum of local_initial_amount. Matches view.sql
+          SUM(local_initial_amount) at the Custom SQL group keys.
+        agg: sum
+        expr: local_initial_amount
+        fill_nulls_with: 0
+
+      - name: local_amount
+        type: simple
+        label: local_amount
+        description: >
+          Sum of local_amount. Matches view.sql SUM(local_amount) at the
+          Custom SQL group keys.
+        agg: sum
+        expr: local_amount
+        fill_nulls_with: 0
+
+      - name: local_reversal_before
+        type: simple
+        label: local_reversal_before
+        description: >
+          Sum of local_reversal_before. Matches view.sql
+          SUM(local_reversal_before) at the Custom SQL group keys.
+        agg: sum
+        expr: local_reversal_before
+        fill_nulls_with: 0
+
+      - name: local_reversal_after
+        type: simple
+        label: local_reversal_after
+        description: >
+          Sum of local_reversal_after. Matches view.sql
+          SUM(local_reversal_after) at the Custom SQL group keys.
+        agg: sum
+        expr: local_reversal_after
+        fill_nulls_with: 0
+
+      - name: reversal_amount
+        type: simple
+        label: reversal_amount
+        description: >
+          Sum of reversal_amount (USD). Matches view.sql
+          SUM(reversal_amount) at the Custom SQL group keys.
+        agg: sum
+        expr: reversal_amount
+        fill_nulls_with: 0

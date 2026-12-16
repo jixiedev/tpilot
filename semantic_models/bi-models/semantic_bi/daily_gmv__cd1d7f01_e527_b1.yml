@@ -1,0 +1,302 @@
+version: 2
+
+models:
+  - name: daily_gmv__cd1d7f01_e527_b1
+    description: >
+      Latest Feed Growth Tracking gmv_agg logical view (Relevancy). One row
+      per dt × new_user × client × country_code with pre-aggregated overall
+      and latest-feed buyer / order / transaction / quantity / GMV measures
+      from fct_transaction_variations LEFT JOIN
+      txn_direct_attribution_client (client + tid/feed latest-feed flag).
+    config:
+      meta:
+        tableau:
+          project: Relevancy
+          workbook: Latest Feed Growth Tracking
+          view: gmv_agg
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,243b5fa5-4f88-4dd8-84fb-5c8324fece0e,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/relevancy/latest_feed_growth_tracking/daily_gmv__cd1d7f01_e527_b1.json
+          physical_tables:
+            - core_data.fct_transaction_variations
+            - product_boost.txn_direct_attribution_client
+          hive_models:
+            - fct_transaction_variations
+            - txn_direct_attribution_client
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, new_user, client, country_code). Matches catalog
+          view.sql after user-day × latest_feed base GROUP BY then outer
+          rollup with count(distinct buyers) and sum of per-user order /
+          txn / qty / GMV.
+        usage: >
+          Group by metric_time / dt (or week_start / month_start /
+          quarter_start) and optionally new_user, client, country_code.
+          Buyer counts are pre-aggregated daily distincts — SUM across days
+          does not equal multi-day distinct buyers (same Tableau extract
+          limitation). Apply the 2022-01-01 extract lookback at query time.
+          Tableau parameters Calculation1 / Date (Date Granularity switch)
+          are query-time group-by only.
+        query_time_filters:
+          - "trxn.dt >= '2022-01-01' (catalog extract lower bound on fct_transaction_variations; not baked)"
+          - "attr.dt >= '2022-01-01' (catalog extract lower bound on txn_direct_attribution_client subquery; not baked)"
+        query_time_group_by:
+          - dt
+          - week_start
+          - month_start
+          - quarter_start
+          - new_user
+          - client
+          - country_code
+          - "Calculation1 / Date: Tableau Date Granularity parameter — switch metric_time grain (day/week/month/quarter) at query time; not materialized"
+        parity_notes:
+          - "Matched view.sql two-stage aggregation: base grain (dt, user_id, new_user, country_code, client, latest_feed) then outer (dt, new_user, client, country_code)."
+          - "Baked is_ltd_product != 'true' (view population filter)."
+          - "Omitted extract window dt >= '2022-01-01' on trxn and attr (query-time)."
+          - "LEFT JOIN attr on user_id=uid, product_id=cid, transaction_id=txn_id (no txn_ts). Hive attr grain is (uid, cid, txn_ts, txn_id) — same join-key fan-out risk as Tableau Custom SQL."
+          - "latest_feed from attr.tid in ('266','1713') and (coalesce(feed_id,category_id) like '%latest%' or feed_id=''). Unmatched LEFT JOIN rows → latest_feed=0."
+          - "client remapped from attribution client string (androidapp/iosapp/ipadapp/web/mobileweb → Android/iOS/Web/Mobile-Web/Other)."
+          - "country_code buckets shipping_country to US/GB/DE/BR/CA/AU/JP/ES else Other."
+          - "new_user = 1 when from_base(substr(user_id,1,8),16) >= to_unixtime(dt) (ObjectId creation ts vs payment-received day)."
+          - "week_start / month_start / quarter_start added for catalog dt (Week numbers) / dt (Months) / dt (Quarters); dt maps to dt and dt (Days). Trino date_trunc('week') is Monday-start; Tableau DATETRUNC('week') may differ by workbook week-start."
+          - "Buyer / order / txn measures are sums of pre-aggregated distincts at view grain — multi-day SUM ≠ true distinct over the range."
+    semantic_model:
+      enabled: true
+      name: daily_gmv_cd1d7f01_e527_b1
+    agg_time_dimension: dt
+    primary_entity: daily_gmv_slice
+
+    columns:
+      - name: dt
+        description: >
+          Payment-received partition day from fct_transaction_variations
+          (America/Los_Angeles). Day grain; default metric time. Maps
+          Tableau dt and dt (Days).
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: week_start
+        description: >
+          date_trunc('week', dt) cast to date. Maps Tableau dt (Week
+          numbers). Trino week starts Monday.
+        granularity: week
+        dimension:
+          type: time
+          label: dt (Week numbers)
+
+      - name: month_start
+        description: >
+          date_trunc('month', dt) cast to date. Maps Tableau dt (Months).
+        granularity: month
+        dimension:
+          type: time
+          label: dt (Months)
+
+      - name: quarter_start
+        description: >
+          date_trunc('quarter', dt) cast to date. Maps Tableau dt
+          (Quarters).
+        granularity: quarter
+        dimension:
+          type: time
+          label: dt (Quarters)
+
+      - name: new_user
+        description: >
+          1 when ObjectId-encoded user creation unix time >= to_unixtime(dt),
+          else 0 (same-day / new buyer flag from catalog).
+        dimension:
+          type: categorical
+          label: new_user
+
+      - name: client
+        description: >
+          Attribution client bucket: Android, iOS, Web, Mobile-Web, Other
+          (from txn_direct_attribution_client.client; unmatched → Other).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Shipping country bucket: US/GB/DE/BR/CA/AU/JP/ES or Other.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: latest_feed_buyers
+        description: >
+          count(distinct user_id) where latest_feed=1 at view grain.
+      - name: total_buyers
+        description: >
+          count(distinct user_id) at view grain.
+      - name: latest_feed_orders
+        description: >
+          sum of per-user distinct order_id counts where latest_feed=1.
+      - name: latest_feed_trxn
+        description: >
+          sum of per-user distinct transaction_id counts where
+          latest_feed=1.
+      - name: latest_feed_quantity
+        description: >
+          sum of quantity where latest_feed=1.
+      - name: latest_feed_gmv
+        description: >
+          sum of gmv_variation where latest_feed=1.
+      - name: total_gmv
+        description: >
+          sum of gmv_variation at view grain.
+      - name: num_order
+        description: >
+          sum of per-user distinct order_id counts at view grain.
+      - name: num_trxn
+        description: >
+          sum of per-user distinct transaction_id counts at view grain.
+      - name: quantity
+        description: >
+          sum of quantity at view grain.
+
+    metrics:
+      - name: latest_feed_buyers
+        type: simple
+        label: latest_feed_buyers
+        description: >
+          Sum of pre-aggregated distinct latest-feed buyer counts at the
+          queried grain (Tableau SUM([latest_feed_buyers])).
+        agg: sum
+        expr: latest_feed_buyers
+        fill_nulls_with: 0
+
+      - name: total_buyers
+        type: simple
+        label: total_buyers
+        description: >
+          Sum of pre-aggregated distinct buyer counts (Tableau
+          SUM([total_buyers])).
+        agg: sum
+        expr: total_buyers
+        fill_nulls_with: 0
+
+      - name: latest_feed_orders
+        type: simple
+        label: latest_feed_orders
+        description: >
+          Sum of pre-aggregated latest-feed order counts.
+        agg: sum
+        expr: latest_feed_orders
+        fill_nulls_with: 0
+
+      - name: latest_feed_trxn
+        type: simple
+        label: latest_feed_trxn
+        description: >
+          Sum of pre-aggregated latest-feed transaction counts.
+        agg: sum
+        expr: latest_feed_trxn
+        fill_nulls_with: 0
+
+      - name: latest_feed_quantity
+        type: simple
+        label: latest_feed_quantity
+        description: >
+          Sum of pre-aggregated latest-feed quantity.
+        agg: sum
+        expr: latest_feed_quantity
+        fill_nulls_with: 0
+
+      - name: latest_feed_gmv
+        type: simple
+        label: latest_feed_gmv
+        description: >
+          Sum of pre-aggregated latest-feed GMV.
+        agg: sum
+        expr: latest_feed_gmv
+        fill_nulls_with: 0
+
+      - name: total_gmv
+        type: simple
+        label: total_gmv
+        description: >
+          Sum of pre-aggregated total GMV (Tableau SUM([total_gmv])).
+        agg: sum
+        expr: total_gmv
+        fill_nulls_with: 0
+
+      - name: num_order
+        type: simple
+        label: num_order
+        description: >
+          Sum of pre-aggregated distinct-order counts (Tableau
+          SUM([num_order])).
+        agg: sum
+        expr: num_order
+        fill_nulls_with: 0
+
+      - name: num_trxn
+        type: simple
+        label: num_trxn
+        description: >
+          Sum of pre-aggregated distinct-transaction counts.
+        agg: sum
+        expr: num_trxn
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of pre-aggregated quantity (Tableau SUM([quantity])).
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: overall_aov
+        type: ratio
+        label: Overall_AOV
+        description: >
+          total_gmv / num_order (catalog Overall_AOV =
+          sum(total_gmv)/sum(num_order)).
+        numerator: total_gmv
+        denominator: num_order
+
+      - name: latest_aov
+        type: ratio
+        label: latest_AOV
+        description: >
+          latest_feed_gmv / latest_feed_orders (catalog latest_AOV).
+        numerator: latest_feed_gmv
+        denominator: latest_feed_orders
+
+      - name: latest_feed_buyer_ratio
+        type: ratio
+        label: latest_feed_buyer_ratio
+        description: >
+          latest_feed_buyers / total_buyers.
+        numerator: latest_feed_buyers
+        denominator: total_buyers
+
+      - name: latest_feed_gmv_per_buyer
+        type: ratio
+        label: latest_feed_gmv_per_buyer
+        description: >
+          latest_feed_gmv / latest_feed_buyers.
+        numerator: latest_feed_gmv
+        denominator: latest_feed_buyers
+
+      - name: latest_feed_gmv_ratio
+        type: ratio
+        label: latest_feed_gmv_ratio
+        description: >
+          latest_feed_gmv / total_gmv.
+        numerator: latest_feed_gmv
+        denominator: total_gmv
+
+      - name: latest_feed_order_rate
+        type: ratio
+        label: latest_feed_order_rate
+        description: >
+          latest_feed_orders / num_order.
+        numerator: latest_feed_orders
+        denominator: num_order

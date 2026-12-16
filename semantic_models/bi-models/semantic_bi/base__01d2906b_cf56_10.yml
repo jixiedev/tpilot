@@ -1,0 +1,515 @@
+version: 2
+
+models:
+  - name: base__01d2906b_cf56_10
+    description: >
+      Tableau Custom SQL datasource for Growth DS / MFP Category.
+      Logical view over bi.events_base_cat left-joined to product min
+      price, trailing-90d transaction / commerce / rating aggregates.
+      Grain is one MFP event × merchant × product × category × discount
+      × campaign window row (same as events_base_cat), enriched with
+      price and *_90 metrics at product grain.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: MFP Category
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,1dd37c83-eb57-b22f-9c32-800d7243606d,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/mfp_category/base__01d2906b_cf56_10.json
+          physical_tables:
+            - bi.events_base_cat
+            - core_data.fct_transaction_variations
+            - wish.daily_commerce_product_metrics
+            - wish.daily_product_feedback_rating
+            - wish.master_product_variations
+          hive_models:
+            - events_base_cat
+            - fct_transaction_variations
+            - daily_commerce_product_metrics
+            - daily_product_feedback_rating
+            - master_product_variations
+        timezone: UTC
+        grain: >
+          One row per MFP event name × merchant × product × category ×
+          discount × campaign window from events_base_cat. Price and
+          trailing-90d metrics are product-grain left joins (same product
+          can repeat across campaign rows).
+        usage: >
+          Group by start_dt (metric_time), name, category, l1_name,
+          l2_name, bd_rep, merchant_region, merchant_country,
+          merchant_id, product_id, discount, price, end_dt. Prefer ratio
+          metrics (ctr, a2c_rate, checkout_rate, aiv, conversion_rate)
+          over averaging precomputed rates. Calculation1 is a Tableau
+          Parameter 1 switch across category / l1_name / l2_name /
+          bd_rep — choose the matching group-by at query time.
+        query_time_group_by:
+          - start_dt
+          - name
+          - category
+          - l1_name
+          - l2_name
+          - bd_rep
+          - merchant_region
+          - merchant_country
+          - merchant_id
+          - product_id
+          - discount
+          - price
+          - end_dt
+        query_time_parameters:
+          - >
+            Calculation1 / Parameter 1: switch group-by among category,
+            l1_name, l2_name, bd_rep (not materialized).
+        parity_notes:
+          - >
+            Trailing-90d filters in base / impressions / rating CTEs are
+            baked into the view — they define gmv_90, orders_90,
+            quantity_90, impressions_90, clicks_90, a2c_90, rating_90d
+            (column definition windows, not extract filters).
+          - >
+            Hive wrappers already cast dt to date; used dt >= … instead
+            of date(dt) >= … / cast(date_add(...) as VARCHAR). Equivalent
+            calendar-day bounds.
+          - >
+            events_base_cat Hive wrapper exposes campaign_start_day /
+            campaign_end_day; aliased to start_dt / end_dt to match
+            catalog field names. Omitted Hive-only merchant_region_name
+            and events_base_cat_id (not in catalog view.sql a.* physical
+            columns).
+          - >
+            price CTE has no dt filter on master_product_variations —
+            matches view.sql (min merchant_price across snapshot
+            partitions for products in events_base_cat).
+          - >
+            % of GMV is a Tableau table calc over GMV; exposed as the
+            same gmv sum metric (label GMV). Apply percent-of-total at
+            query/BI layer.
+          - >
+            Products (copy) shares countd(product_id) with Products —
+            single products metric.
+          - >
+            category field with null role / bound_formula l1_name is a
+            catalog alias of L1; not a separate dimension (use l1_name).
+          - >
+            PARITY GAP: L1 Sold / L2 Sold use Tableau FIXED [name]
+            LOD. Approximated as COUNTD(l1/l2 where gmv>0) / 26|324 at
+            the queried grain (not FIXED to name). Results differ when
+            the query grain is finer or coarser than name.
+          - >
+            Calculation2 and L1 main share countd(l1_name)/26 — one
+            derived metric l1_main (label L1 main); Calculation2 noted
+            as alias.
+          - >
+            Conversion Rate catalog formula CTR×A2C Rate×Checkout Rate
+            implemented as orders/nullif(impressions,0) (algebraically
+            equivalent when clicks and a2c nonzero).
+    semantic_model:
+      enabled: true
+      name: base_01d2906b_cf56_10
+    agg_time_dimension: start_dt
+    primary_entity: mfp_category_product_row
+
+    columns:
+      - name: name
+        description: MFP campaign / event display name.
+        dimension:
+          type: categorical
+          label: name
+
+      - name: merchant_id
+        description: Merchant identifier owning the MFP campaign.
+        dimension:
+          type: categorical
+          label: Merchant ID
+
+      - name: merchant_region
+        description: Merchant marketing region code.
+        dimension:
+          type: categorical
+          label: merchant_region
+
+      - name: merchant_country
+        description: Merchant country display name.
+        dimension:
+          type: categorical
+          label: Merchant Country
+
+      - name: bd_rep
+        description: Business-development representative for the merchant.
+        dimension:
+          type: categorical
+          label: bd_rep
+
+      - name: product_id
+        description: Product ID participating in the MFP campaign.
+        dimension:
+          type: categorical
+          label: Product ID
+
+      - name: category
+        description: Top-level product category.
+        dimension:
+          type: categorical
+          label: Category
+
+      - name: l1_name
+        description: Level-1 category name.
+        dimension:
+          type: categorical
+          label: L1
+
+      - name: l2_name
+        description: Level-2 category name.
+        dimension:
+          type: categorical
+          label: L2
+
+      - name: discount
+        description: Campaign discount percentage.
+        dimension:
+          type: categorical
+          label: Discount
+
+      - name: start_dt
+        description: >
+          First calendar day of the MFP price-discount window
+          (events_base_cat.campaign_start_day). Default metric time;
+          true grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: start_dt
+
+      - name: end_dt
+        description: >
+          Last calendar day of the MFP discount window
+          (events_base_cat.campaign_end_day). True grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: end_dt
+
+      - name: price
+        description: >
+          Min merchant_price across master_product_variations snapshots
+          for the product (catalog Price dimension).
+        dimension:
+          type: categorical
+          label: Price
+
+      - name: product_count
+        description: >
+          product_id when gmv > 0, else null (catalog product_count
+          dimension / Products Sold distinct key).
+        dimension:
+          type: categorical
+          label: product_count
+
+      - name: l1_sold_key
+        description: >
+          l1_name when gmv > 0, else null — key for L1 Sold approximation
+          (COUNTD of sold L1s).
+
+      - name: l2_sold_key
+        description: >
+          l2_name when gmv > 0, else null — key for L2 Sold approximation
+          (COUNTD of sold L2s).
+
+      - name: gmv
+        description: In-window attributed GMV from events_base_cat.
+
+      - name: quantity
+        description: In-window attributed units sold from events_base_cat.
+
+      - name: orders
+        description: In-window attributed order count from events_base_cat.
+
+      - name: impressions
+        description: In-window product impressions from events_base_cat.
+
+      - name: clicks
+        description: >
+          In-window product views (clicks) from events_base_cat.
+
+      - name: a2c
+        description: In-window add-to-carts from events_base_cat.
+
+      - name: gmv_90
+        description: >
+          Trailing-90d SUM(gmv_variation) at product grain from
+          fct_transaction_variations.
+
+      - name: orders_90
+        description: >
+          Trailing-90d COUNT(DISTINCT order_id) at product grain.
+
+      - name: quantity_90
+        description: Trailing-90d SUM(quantity) at product grain.
+
+      - name: impressions_90
+        description: >
+          Trailing-90d SUM(impressions) at product grain from
+          daily_commerce_product_metrics.
+
+      - name: clicks_90
+        description: >
+          Trailing-90d SUM(product_views) at product grain.
+
+      - name: a2c_90
+        description: >
+          Trailing-90d SUM(add_to_carts) at product grain.
+
+      - name: rating_90d
+        description: >
+          Trailing-90d AVG(rating) for likely_fake='false' feedback
+          events at product grain.
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: GMV
+        description: >
+          Sum of in-window attributed GMV. Also backs catalog % of GMV
+          (Tableau percent-of-total over this measure).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: a2c
+        type: simple
+        label: A2C
+        description: Sum of in-window add-to-carts.
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: a2c_90
+        type: simple
+        label: A2C_90
+        description: Sum of trailing-90d add-to-carts (product-grain join).
+        agg: sum
+        expr: a2c_90
+        fill_nulls_with: 0
+
+      - name: clicks
+        type: simple
+        label: Clicks
+        description: Sum of in-window product views (clicks).
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: clicks_90
+        type: simple
+        label: Clicks_90
+        description: Sum of trailing-90d product views.
+        agg: sum
+        expr: clicks_90
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: Sum of in-window product impressions.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: impressions_90
+        type: simple
+        label: Impressions_90
+        description: Sum of trailing-90d impressions.
+        agg: sum
+        expr: impressions_90
+        fill_nulls_with: 0
+
+      - name: gmv_90
+        type: simple
+        label: GMV_90
+        description: Sum of trailing-90d gmv_variation at product grain.
+        agg: sum
+        expr: gmv_90
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: Sum of in-window attributed orders.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: orders_90
+        type: simple
+        label: orders_90
+        description: Sum of trailing-90d distinct-order counts.
+        agg: sum
+        expr: orders_90
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: Quantity
+        description: Sum of in-window attributed units sold.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: quantity_90
+        type: simple
+        label: Quantity_90
+        description: Sum of trailing-90d quantity.
+        agg: sum
+        expr: quantity_90
+        fill_nulls_with: 0
+
+      - name: rating_90
+        type: simple
+        label: Rating_90
+        description: >
+          Average of product-grain trailing-90d avg ratings
+          (catalog bound_formula rating_90d). Averaging pre-averaged
+          product ratings across coarser dims.
+        agg: average
+        expr: rating_90d
+
+      - name: merchants
+        type: simple
+        label: Merchants
+        description: COUNTD(merchant_id).
+        agg: count_distinct
+        expr: merchant_id
+
+      - name: merchant_countries
+        type: simple
+        label: Merchant Countries
+        description: COUNTD(merchant_country).
+        agg: count_distinct
+        expr: merchant_country
+
+      - name: products
+        type: simple
+        label: Products
+        description: >
+          COUNTD(product_id). Also backs catalog Products (copy).
+        agg: count_distinct
+        expr: product_id
+
+      - name: products_sold
+        type: simple
+        label: Products Sold
+        description: >
+          COUNTD(product_id) where gmv > 0 (via product_count column).
+        agg: count_distinct
+        expr: product_count
+
+      - name: l1_count
+        type: simple
+        label: L1 count
+        description: COUNTD(l1_name); numerator helper for l1_main.
+        agg: count_distinct
+        expr: l1_name
+
+      - name: l2_count
+        type: simple
+        label: L2 count
+        description: COUNTD(l2_name); numerator helper for calculation3.
+        agg: count_distinct
+        expr: l2_name
+
+      - name: l1_sold_count
+        type: simple
+        label: L1 Sold count
+        description: >
+          COUNTD(l1_name) where gmv > 0 at queried grain (LOD FIXED
+          [name] not reproduced).
+        agg: count_distinct
+        expr: l1_sold_key
+
+      - name: l2_sold_count
+        type: simple
+        label: L2 Sold count
+        description: >
+          COUNTD(l2_name) where gmv > 0 at queried grain (LOD FIXED
+          [name] not reproduced).
+        agg: count_distinct
+        expr: l2_sold_key
+
+      - name: a2c_rate
+        type: ratio
+        label: A2C Rate
+        description: SUM(a2c) / SUM(clicks).
+        numerator: a2c
+        denominator: clicks
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: SUM(gmv) / SUM(quantity).
+        numerator: gmv
+        denominator: quantity
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: SUM(clicks) / SUM(impressions).
+        numerator: clicks
+        denominator: impressions
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: SUM(orders) / SUM(a2c).
+        numerator: orders
+        denominator: a2c
+
+      - name: conversion_rate
+        type: derived
+        label: Conversion Rate
+        description: >
+          Catalog CTR × A2C Rate × Checkout Rate, which algebraically
+          equals SUM(orders)/SUM(impressions) when clicks and a2c are
+          nonzero. Implemented as orders/impressions for MetricFlow
+          rollup (same pattern as category_management w_commerce).
+        expr: "orders / nullif(impressions, 0)"
+        input_metrics:
+          - name: orders
+          - name: impressions
+
+      - name: l1_main
+        type: derived
+        label: L1 main
+        description: >
+          countd(l1_name)/26. Also backs catalog Calculation2.
+        expr: l1_count / 26.0
+        input_metrics:
+          - name: l1_count
+
+      - name: calculation3
+        type: derived
+        label: Calculation3
+        description: countd(l2_name)/324.
+        expr: l2_count / 324.0
+        input_metrics:
+          - name: l2_count
+
+      - name: l1_sold
+        type: derived
+        label: L1 Sold
+        description: >
+          Approx of FIXED [name] COUNTD(l1 where gmv>0) / 26 at queried
+          grain (see parity_notes).
+        expr: l1_sold_count / 26.0
+        input_metrics:
+          - name: l1_sold_count
+
+      - name: l2_sold
+        type: derived
+        label: L2 Sold
+        description: >
+          Approx of FIXED [name] COUNTD(l2 where gmv>0) / 324 at queried
+          grain (see parity_notes).
+        expr: l2_sold_count / 324.0
+        input_metrics:
+          - name: l2_sold_count

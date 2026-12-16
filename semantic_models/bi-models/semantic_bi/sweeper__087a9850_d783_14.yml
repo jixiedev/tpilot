@@ -1,0 +1,275 @@
+version: 2
+
+models:
+  - name: sweeper__087a9850_d783_14
+    description: >
+      Product Authorization Local-to-Local sweeper Custom SQL for Tableau
+      Content / Product Authorization. Logical view over
+      sweeper_dev.ts_local_to_local_product and
+      wish.master_merchant_transactions. Grain is one row per
+      (region, subcategory_name) with pre-aggregated product counts and
+      30d / 60d / 90d / 12m / lifetime GMV and refund measures.
+    config:
+      meta:
+        tableau:
+          project: Content
+          workbook: Product Authorization
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ac162d36-e4f0-e408-5a95-b7a820b361d8,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/content/product_authorization/sweeper__087a9850_d783_14.json
+          physical_tables:
+            - sweeper_dev.ts_local_to_local_product
+            - wish.master_merchant_transactions
+          hive_models:
+            - ts_local_to_local_product
+            - master_merchant_transactions
+        timezone: UTC
+        grain: >
+          One row per (region, subcategory_name) after product-level
+          GMV/refund rollup. total_product_amt / gmv_* / refund_* are
+          pre-aggregated at that grain.
+        usage: >
+          Query at extract grain (group by region, subcategory_name) for
+          exact Custom SQL measures. refund_rate is the ratio metric
+          refund_lt / gmv_lt (not a sum of the refund_rate column).
+          metric_time maps to refresh_date (current_date proxy).
+        query_time_filters: []
+        query_time_group_by:
+          - region
+          - subcategory_name
+        parity_notes:
+          - >
+            Preserved region NOT LIKE 'Wish Local' as view-definition filter
+            (defines the Local-to-Local population).
+          - >
+            Preserved rolling 30d / 60d / 90d / 12m (365d) windows via
+            to_unixtime(current_timestamp) - N*86400 on transaction_time
+            (view definition, not query-time extract windows).
+          - >
+            Preserved state filters: GMV excludes state IN (0, 4, 10); refund
+            uses state IN (5). GMV = (price + shipping) * quantity.
+          - >
+            LEFT JOIN master_merchant_transactions on product_id only —
+            matches view.sql. Product-level aggregate then rollup to
+            region × subcategory_name.
+          - >
+            ts_local_to_local_product may contain duplicate product_id rows;
+            view.sql does not DISTINCT before the mmt join — same risk of
+            GMV/refund inflation is preserved for parity.
+          - >
+            Matched extract grain and ROUND(..., 2) on GMV/refund columns.
+            refund_rate column kept for parity; MetricFlow metric refund_rate
+            is type ratio (sum refund_lt / sum gmv_lt).
+          - >
+            Added refresh_date = current_date as MetricFlow agg_time_dimension
+            proxy (not in catalog view.sql). Omitted ORDER BY
+            subcategory_name, gmv_lt DESC (meaningless on a view).
+    semantic_model:
+      enabled: true
+      name: sweeper_087a9850_d783_14
+    agg_time_dimension: refresh_date
+    primary_entity: product_auth_sweeper_region_subcategory
+
+    columns:
+      - name: refresh_date
+        description: >
+          current_date at query/refresh time. Day-grain as-of stamp for
+          MetricFlow metric_time only — not a business event date from
+          view.sql.
+        granularity: day
+        dimension:
+          type: time
+          label: refresh_date
+
+      - name: region
+        description: >
+          Local-to-Local region from ts_local_to_local_product (excludes
+          values matching 'Wish Local').
+        dimension:
+          type: categorical
+          label: region
+
+      - name: subcategory_name
+        description: >
+          L2L subcategory name from ts_local_to_local_product at product
+          grain, rolled to the extract grain.
+        dimension:
+          type: categorical
+          label: subcategory_name
+
+      - name: total_product_amt
+        description: >
+          COUNT(*) of product-level rows in t1 at (region,
+          subcategory_name). Pre-aggregated; duplicate product_id rows in
+          the L2L snapshot can inflate.
+
+      - name: gmv_30d
+        description: >
+          Pre-aggregated 30d GMV: SUM of (price + shipping) * quantity for
+          transactions with state NOT IN (0, 4, 10) and transaction_time
+          within the last 30 days, rounded to 2 decimals.
+
+      - name: gmv_60d
+        description: >
+          Pre-aggregated 60d GMV: SUM of (price + shipping) * quantity for
+          transactions with state NOT IN (0, 4, 10) and transaction_time
+          within the last 60 days, rounded to 2 decimals.
+
+      - name: gmv_90d
+        description: >
+          Pre-aggregated 90d GMV: SUM of (price + shipping) * quantity for
+          transactions with state NOT IN (0, 4, 10) and transaction_time
+          within the last 90 days, rounded to 2 decimals.
+
+      - name: gmv_12m
+        description: >
+          Pre-aggregated 12m (365d) GMV: SUM of (price + shipping) *
+          quantity for transactions with state NOT IN (0, 4, 10) and
+          transaction_time within the last 365 days, rounded to 2 decimals.
+
+      - name: gmv_lt
+        description: >
+          Pre-aggregated lifetime GMV: SUM of (price + shipping) * quantity
+          for transactions with state NOT IN (0, 4, 10), rounded to 2
+          decimals.
+
+      - name: refund_30d
+        description: >
+          Pre-aggregated 30d refund_amount for state IN (5) with
+          transaction_time within the last 30 days, rounded to 2 decimals.
+
+      - name: refund_60d
+        description: >
+          Pre-aggregated 60d refund_amount for state IN (5) with
+          transaction_time within the last 60 days, rounded to 2 decimals.
+
+      - name: refund_90d
+        description: >
+          Pre-aggregated 90d refund_amount for state IN (5) with
+          transaction_time within the last 90 days, rounded to 2 decimals.
+
+      - name: refund_12m
+        description: >
+          Pre-aggregated 12m (365d) refund_amount for state IN (5) with
+          transaction_time within the last 365 days, rounded to 2 decimals.
+
+      - name: refund_lt
+        description: >
+          Pre-aggregated lifetime refund_amount for state IN (5), rounded
+          to 2 decimals.
+
+      - name: refund_rate
+        description: >
+          Catalog view.sql refund_lt / gmv_lt at extract grain (display
+          column). Prefer the refund_rate ratio metric for rollups.
+
+    metrics:
+      - name: total_product_amt
+        type: simple
+        label: total_product_amt
+        description: >
+          Sum of pre-aggregated product row counts at extract grain.
+          Exact when grouped by region × subcategory_name.
+        agg: sum
+        expr: total_product_amt
+        fill_nulls_with: 0
+
+      - name: gmv_30d
+        type: simple
+        label: gmv_30d
+        description: >
+          Sum of pre-aggregated 30d Local-to-Local GMV at extract grain.
+        agg: sum
+        expr: gmv_30d
+        fill_nulls_with: 0
+
+      - name: gmv_60d
+        type: simple
+        label: gmv_60d
+        description: >
+          Sum of pre-aggregated 60d Local-to-Local GMV at extract grain.
+        agg: sum
+        expr: gmv_60d
+        fill_nulls_with: 0
+
+      - name: gmv_90d
+        type: simple
+        label: gmv_90d
+        description: >
+          Sum of pre-aggregated 90d Local-to-Local GMV at extract grain.
+        agg: sum
+        expr: gmv_90d
+        fill_nulls_with: 0
+
+      - name: gmv_12m
+        type: simple
+        label: gmv_12m
+        description: >
+          Sum of pre-aggregated 12m Local-to-Local GMV at extract grain.
+        agg: sum
+        expr: gmv_12m
+        fill_nulls_with: 0
+
+      - name: gmv_lt
+        type: simple
+        label: gmv_lt
+        description: >
+          Sum of pre-aggregated lifetime Local-to-Local GMV at extract
+          grain.
+        agg: sum
+        expr: gmv_lt
+        fill_nulls_with: 0
+
+      - name: refund_30d
+        type: simple
+        label: refund_30d
+        description: >
+          Sum of pre-aggregated 30d refund amount at extract grain.
+        agg: sum
+        expr: refund_30d
+        fill_nulls_with: 0
+
+      - name: refund_60d
+        type: simple
+        label: refund_60d
+        description: >
+          Sum of pre-aggregated 60d refund amount at extract grain.
+        agg: sum
+        expr: refund_60d
+        fill_nulls_with: 0
+
+      - name: refund_90d
+        type: simple
+        label: refund_90d
+        description: >
+          Sum of pre-aggregated 90d refund amount at extract grain.
+        agg: sum
+        expr: refund_90d
+        fill_nulls_with: 0
+
+      - name: refund_12m
+        type: simple
+        label: refund_12m
+        description: >
+          Sum of pre-aggregated 12m refund amount at extract grain.
+        agg: sum
+        expr: refund_12m
+        fill_nulls_with: 0
+
+      - name: refund_lt
+        type: simple
+        label: refund_lt
+        description: >
+          Sum of pre-aggregated lifetime refund amount at extract grain.
+        agg: sum
+        expr: refund_lt
+        fill_nulls_with: 0
+
+      - name: refund_rate
+        type: ratio
+        label: refund_rate
+        description: >
+          SUM(refund_lt) / SUM(gmv_lt). Matches view.sql refund_lt/gmv_lt
+          at extract grain; preferred over summing the refund_rate column.
+        numerator: refund_lt
+        denominator: gmv_lt

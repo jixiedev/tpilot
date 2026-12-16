@@ -1,0 +1,262 @@
+version: 2
+
+models:
+  - name: homepage_by_tab__e8de6018_190d_2b
+    description: >
+      Homepage-by-tab logical view for Consumer Data / Discovery Overview
+      Dashboard. Grain is one row per activity day × Home sub_page_type (tab),
+      with summed impressions/clicks/A2C/orders/txns/GMV/revenue and
+      count-distinct users with impressions (num_dau). Implements Tableau
+      Custom SQL over daily_user_page_module_activity via ref(); does not
+      rewrite the physical model.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: Discovery Overview Dashboard
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,9c3a2c1b-112d-9b45-5c2d-d5b4b3e751fa,PROD)
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/discovery_overview_dashboard/homepage_by_tab__e8de6018_190d_2b.json
+          physical_tables:
+            - consumer.daily_user_page_module_activity
+          hive_models:
+            - daily_user_page_module_activity
+        usage: >
+          Pre-aggregated Home page tab view. Filter metric_time / dt (and apply
+          the Tableau extract window dt >= 2023-07-07 at query time). Example
+          group-by: dt, sub_page_type (Tableau Tab1 / Tab). client, user_type,
+          and country_code are always 'na' in this extract (fct_dau_w_bots join
+          is commented out in view.sql). Tableau parameter "Core Metrics -
+          Home" / field Metrics is query-time only — pick the underlying
+          simple or ratio metric (impression, click, a2c, imp_per_dau, …)
+          instead of a materialized Metrics column. Summing user_with_imp
+          (num_dau) across tabs overcounts users active on multiple tabs
+          (same as summing the Tableau extract).
+        parity_notes: >
+          Kept page_type = 'Home' as a true view definition filter. Omitted
+          dt >= '2023-07-07' (extract lookback) as query-time. Did not add the
+          commented left join to core_data.fct_dau_w_bots (not in
+          physical_tables; not active SQL). sub_page_type is upper(subpage_type)
+          per view.sql. a2c column is sum(num_a2c).
+    semantic_model:
+      enabled: true
+      name: homepage_by_tab_e8de6018_190d_2b
+    agg_time_dimension: dt
+
+    columns:
+      - name: homepage_by_tab_id
+        description: Surrogate primary key, dt|sub_page_type.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: homepage_by_tab_row
+          description: One Home-page tab activity slice for a calendar day.
+
+      - name: dt
+        description: >
+          Activity calendar day from daily_user_page_module_activity (date).
+          True grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: sub_page_type
+        description: >
+          Home sub-page / tab label (upper(subpage_type)). Tableau Tab1;
+          Tableau Tab is the same UI grouping with no separate bound column.
+        dimension:
+          type: categorical
+          label: Tab1
+
+      - name: client
+        description: >
+          Placeholder client dimension; always 'na' because the view.sql join
+          to fct_dau_w_bots is commented out.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: user_type
+        description: >
+          Placeholder user_type dimension; always 'na' (commented dau join).
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: country_code
+        description: >
+          Placeholder country_code dimension; always 'na' (commented dau join).
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: num_impression
+        description: Sum of feed-tile impressions at dt × sub_page_type.
+      - name: num_click
+        description: Sum of feed-tile clicks at dt × sub_page_type.
+      - name: a2c
+        description: Sum of add-to-carts (sum(num_a2c)) at dt × sub_page_type.
+      - name: num_order
+        description: Sum of A2C-attributed orders at dt × sub_page_type.
+      - name: num_txn
+        description: Sum of A2C-attributed transactions at dt × sub_page_type.
+      - name: gmv
+        description: Sum of A2C-attributed GMV at dt × sub_page_type.
+      - name: revenue
+        description: Sum of A2C-attributed revenue at dt × sub_page_type.
+      - name: num_dau
+        description: >
+          Count-distinct users with Home activity on the tab that day
+          (view.sql count(distinct user_id) as num_dau / Tableau user_with_imp).
+
+    metrics:
+      - name: impression
+        type: simple
+        label: impression
+        description: Sum of pre-aggregated Home tab impressions.
+        agg: sum
+        expr: num_impression
+        fill_nulls_with: 0
+
+      - name: click
+        type: simple
+        label: click
+        description: Sum of pre-aggregated Home tab clicks.
+        agg: sum
+        expr: num_click
+        fill_nulls_with: 0
+
+      - name: a2c
+        type: simple
+        label: a2c
+        description: Sum of pre-aggregated Home tab add-to-carts (column a2c).
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: num_order
+        type: simple
+        label: num_order
+        description: Sum of pre-aggregated Home tab orders.
+        agg: sum
+        expr: num_order
+        fill_nulls_with: 0
+
+      - name: num_txn
+        type: simple
+        label: num_txn
+        description: Sum of pre-aggregated Home tab transactions.
+        agg: sum
+        expr: num_txn
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: Sum of pre-aggregated Home tab GMV.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: Sum of pre-aggregated Home tab revenue.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: user_with_imp
+        type: simple
+        label: user_with_imp
+        description: >
+          Sum of pre-aggregated count-distinct users (num_dau) at
+          dt × sub_page_type. Across tabs this sums tab-level DAUs and can
+          overcount multi-tab users (Tableau extract behavior).
+        agg: sum
+        expr: num_dau
+        fill_nulls_with: 0
+
+      - name: a2c_per_dau
+        type: ratio
+        label: A2C per DAU
+        description: sum(a2c) / sum(num_dau).
+        numerator: a2c
+        denominator: user_with_imp
+
+      - name: a2cr
+        type: ratio
+        label: A2CR
+        description: sum(a2c) / sum(num_click).
+        numerator: a2c
+        denominator: click
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: sum(num_click) / sum(num_impression).
+        numerator: click
+        denominator: impression
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: sum(num_order) / sum(a2c).
+        numerator: num_order
+        denominator: a2c
+
+      - name: click_per_dau
+        type: ratio
+        label: Click per DAU
+        description: sum(num_click) / sum(num_dau).
+        numerator: click
+        denominator: user_with_imp
+
+      - name: gmv_per_dau
+        type: ratio
+        label: GMV per DAU
+        description: sum(gmv) / sum(num_dau).
+        numerator: gmv
+        denominator: user_with_imp
+
+      - name: imp_per_dau
+        type: ratio
+        label: Imp per DAU
+        description: sum(num_impression) / sum(num_dau).
+        numerator: impression
+        denominator: user_with_imp
+
+      - name: order_per_dau
+        type: ratio
+        label: Order per DAU
+        description: sum(num_order) / sum(num_dau).
+        numerator: num_order
+        denominator: user_with_imp
+
+      - name: revenue_per_dau
+        type: ratio
+        label: Revenue per DAU
+        description: sum(revenue) / sum(num_dau).
+        numerator: revenue
+        denominator: user_with_imp
+
+      - name: rpm_gmv_1k_imp
+        type: derived
+        label: RPM(gmv/1K imp)
+        description: sum(gmv) / (sum(num_impression) / 1000).
+        expr: gmv / nullif(impression / 1000.0, 0)
+        input_metrics:
+          - name: gmv
+          - name: impression
+
+      - name: rpm_revenue_1k_imp
+        type: derived
+        label: RPM(revenue/1K Imp)
+        description: sum(revenue) / (sum(num_impression) / 1000).
+        expr: revenue / nullif(impression / 1000.0, 0)
+        input_metrics:
+          - name: revenue
+          - name: impression

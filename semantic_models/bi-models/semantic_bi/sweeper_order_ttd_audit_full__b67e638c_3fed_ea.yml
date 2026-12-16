@@ -1,0 +1,336 @@
+version: 2
+
+models:
+  - name: sweeper_order_ttd_audit_full__b67e638c_3fed_ea
+    description: >
+      Displayed max-TTD approx_percentiles (CN-origin order_ttd_audit) joined
+      to empirical over_p*_ttd / total_released_orders
+      (logistics_monitoring_ttd_1yr All Channels / All Types / All orders /
+      day). Logical view for Logistics / TTD estimation revised testing v2
+      -Tahoe Custom SQL. Includes per-program rows plus an 'All Programs'
+      UNION ALL rollup. Pre-aggregated because MetricFlow cannot reproduce
+      approx_percentile.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: TTD estimation revised testing v2 -Tahoe
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,0a40c5ef-f10e-93d8-fd63-23a0723252f5,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/ttd_estimation_revised_testing_v2_tahoe/sweeper_order_ttd_audit_full__b67e638c_3fed_ea.json
+          physical_tables:
+            - sweeper.order_ttd_audit
+            - sweeper_dev.logistics_monitoring_ttd_1yr
+          hive_models:
+            - order_ttd_audit
+            - logistics_monitoring_ttd_1yr
+        grain: >
+          One row per (release_date, delivery_program, destination_country)
+          after CN-origin audit approx_percentile (per-program + All
+          Programs) INNER JOIN logistics_monitoring_ttd_1yr filtered to
+          All Channels / All Types / All orders / day and excluding All
+          Countries. delivery_program may be the literal 'All Programs'.
+        usage: >
+          Query displayed p*_displayed_max_ttd and empirical over_p*_ttd
+          with group-by release_date, delivery_program, destination_country.
+          Percentile columns are pre-computed day thresholds at that grain
+          — averaging across slices is an unweighted mean of cohort
+          thresholds, not a pooled percentile. Do not sum percentiles.
+          Apply release_date / audit dt >= date '2022-01-01' as a
+          query-time filter to match the Tableau extract window.
+          Parameter-driven Tableau fields (Actual TTD,
+          Actual_TTD_percentile, Displayed TTD Percentile, TTD Discrepancy)
+          pick among underlying percentile columns at query time.
+        query_time_filters:
+          - "dt / release_date >= date '2022-01-01' (Tableau extract inception on audit; not baked into the view)"
+        query_time_group_by:
+          - release_date
+          - delivery_program
+          - destination_country
+        query_time_parameter_measures:
+          - >
+            Actual TTD: CASE on Tableau parameter [xth percentile TTD]
+            selecting over_p50 / over_p60 / over_p75 / over_p80 / over_p90
+          - >
+            Actual_TTD_percentile: CASE on Tableau parameter
+            [Actual_TTD_percentile] selecting over_p15 / over_p30 /
+            over_p50 / over_p75 / over_p90
+          - >
+            Displayed TTD Percentile: CASE on Tableau parameter
+            [Displayed_TTD_percentile] selecting p15 / p30 / p50 / p75 /
+            p90_displayed_max_ttd
+          - >
+            TTD Discrepancy: p90_displayed_max_ttd minus parameter-selected
+            Actual_TTD_percentile (not a fixed SQL expression)
+        parity_notes:
+          - >
+            Preserved origin_country = 'CN' on order_ttd_audit (defines the
+            CN-origin estimate population).
+          - >
+            Omitted audit dt >= '2022-01-01' as query-time extract window.
+          - >
+            Preserved UNION ALL 'All Programs' rollup with GROUP BY 1,2,3
+            matching view.sql.
+          - >
+            Preserved INNER JOIN on dt = release_date, delivery_program,
+            destination_country = dim_shipping_country.
+          - >
+            Preserved logistics filters: dim_shipping_country <> 'All
+            Countries', sensitivity_type = 'All Types', is_124_order =
+            'All orders', order_channel = 'All Channels', interval_type =
+            'day' (define rollup level + day grain).
+          - >
+            p*_displayed_max_ttd and over_p*_ttd are pre-aggregated day
+            thresholds; metrics use average so client rollups stay
+            unweighted means of cohort thresholds. total_released_orders
+            uses sum.
+          - >
+            Parameter CASE measures Actual TTD / Actual_TTD_percentile /
+            Displayed TTD Percentile / TTD Discrepancy are not
+            materialized; query the underlying percentile metrics.
+    semantic_model:
+      enabled: true
+      name: sweeper_order_ttd_audit_full_b67e638c_3fed_ea
+    agg_time_dimension: release_date
+    primary_entity: sweeper_order_ttd_audit_full_row
+
+    columns:
+      - name: release_date
+        description: >
+          Business release cohort calendar day from
+          logistics_monitoring_ttd_1yr (interval_type fixed to 'day').
+          Equals audit.dt via the INNER JOIN. Default metric time
+          dimension.
+        granularity: day
+        dimension:
+          type: time
+          label: Release Date
+
+      - name: delivery_program
+        description: >
+          Delivery program label from the audit side, or 'All Programs'
+          for the UNION ALL rollup slice.
+        dimension:
+          type: categorical
+          label: delivery_program
+
+      - name: destination_country
+        description: >
+          Buyer destination country (joined to dim_shipping_country on
+          logistics_monitoring; All Countries excluded).
+        dimension:
+          type: categorical
+          label: destination_country
+
+      - name: p15_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.15) at
+          (dt, delivery_program, destination_country) on CN-origin audit.
+
+      - name: p30_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.3) at the audit
+          grain.
+
+      - name: p50_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.5) at the audit
+          grain.
+
+      - name: p70_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.7) at the audit
+          grain.
+
+      - name: p75_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.75) at the audit
+          grain.
+
+      - name: p90_displayed_max_ttd
+        description: >
+          Pre-aggregated approx_percentile(max_ttd, 0.9) at the audit
+          grain.
+
+      - name: over_p15_ttd
+        description: >
+          Empirical p15 TTD day threshold from logistics_monitoring at
+          the All-Channels / All-Types / All-orders / day slice.
+
+      - name: over_p30_ttd
+        description: >
+          Empirical p30 TTD day threshold at the extract grain.
+
+      - name: over_p45_ttd
+        description: >
+          Empirical p45 TTD day threshold at the extract grain.
+
+      - name: over_p50_ttd
+        description: >
+          Empirical p50 (median) TTD day threshold at the extract grain.
+
+      - name: over_p60_ttd
+        description: >
+          Empirical p60 TTD day threshold at the extract grain.
+
+      - name: over_p75_ttd
+        description: >
+          Empirical p75 TTD day threshold at the extract grain.
+
+      - name: over_p80_ttd
+        description: >
+          Empirical p80 TTD day threshold at the extract grain.
+
+      - name: over_p90_ttd
+        description: >
+          Empirical p90 TTD day threshold at the extract grain.
+
+      - name: total_released_orders
+        description: >
+          Distinct released tracked orders in the logistics_monitoring
+          cohort slice (pre-aggregated at upstream grain).
+
+    metrics:
+      - name: p15_displayed_max_ttd
+        type: simple
+        label: p15_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p15 displayed max_ttd
+          (days) at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p15_displayed_max_ttd
+
+      - name: p30_displayed_max_ttd
+        type: simple
+        label: p30_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p30 displayed max_ttd
+          at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p30_displayed_max_ttd
+
+      - name: p50_displayed_max_ttd
+        type: simple
+        label: p50_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p50 displayed max_ttd
+          at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p50_displayed_max_ttd
+
+      - name: p70_displayed_max_ttd
+        type: simple
+        label: p70_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p70 displayed max_ttd
+          at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p70_displayed_max_ttd
+
+      - name: p75_displayed_max_ttd
+        type: simple
+        label: p75_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p75 displayed max_ttd
+          at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p75_displayed_max_ttd
+
+      - name: p90_displayed_max_ttd
+        type: simple
+        label: p90_displayed_max_ttd
+        description: >
+          Unweighted average of cohort-level approx p90 displayed max_ttd
+          at extract grain. Not a pooled percentile across slices.
+        agg: average
+        expr: p90_displayed_max_ttd
+
+      - name: over_p15_ttd
+        type: simple
+        label: Over P15 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p15 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p15_ttd
+
+      - name: over_p30_ttd
+        type: simple
+        label: Over P30 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p30 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p30_ttd
+
+      - name: over_p45_ttd
+        type: simple
+        label: Over P45 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p45 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p45_ttd
+
+      - name: over_p50_ttd
+        type: simple
+        label: Over P50 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p50 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p50_ttd
+
+      - name: over_p60_ttd
+        type: simple
+        label: Over P60 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p60 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p60_ttd
+
+      - name: over_p75_ttd
+        type: simple
+        label: Over P75 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p75 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p75_ttd
+
+      - name: over_p80_ttd
+        type: simple
+        label: Over P80 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p80 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p80_ttd
+
+      - name: over_p90_ttd
+        type: simple
+        label: Over P90 Ttd
+        description: >
+          Unweighted average of cohort-level empirical p90 TTD day
+          thresholds at extract grain. Not a pooled percentile across
+          slices.
+        agg: average
+        expr: over_p90_ttd
+
+      - name: total_released_orders
+        type: simple
+        label: total_released_orders
+        description: >
+          Sum of distinct released tracked orders per cohort row at the
+          All-Channels / All-Types / All-orders / day extract grain.
+        agg: sum
+        expr: total_released_orders
+        fill_nulls_with: 0

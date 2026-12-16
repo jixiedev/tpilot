@@ -1,0 +1,163 @@
+version: 2
+
+models:
+  - name: account_balance__74248b3f_e23f_53
+    description: >
+      Flagged-fraud merchant CONFIRMED ledger balances (FX-converted to USD)
+      for Tableau Merchant Risk / Merchant Risk / Custom SQL Query.
+      Logical view over sweeper.mps_ledger_service_ledger_account_balance_snapshot
+      (T-1 CONFIRMED balances for merchants in risk_datamart.flagged_fraud)
+      left-joined to T-2 SPOT average rates from
+      core_data.dim_currency_conversion_rate. Catalog view.sql is a single-row
+      KPI; this model keeps snapshot grain so MetricFlow count_distinct / sum
+      reproduces num_mids_with_balance, total_pos_balance, and total_neg_balance.
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Merchant Risk
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,5526f4f7-e8cb-4e84-0be7-16aaae5b70a4,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/merchant_risk/account_balance__74248b3f_e23f_53.json
+          physical_tables:
+            - core_data.dim_currency_conversion_rate
+            - risk_datamart.flagged_fraud
+            - sweeper.mps_ledger_service_ledger_account_balance_snapshot
+          hive_models:
+            - dim_currency_conversion_rate
+            - flagged_fraud
+            - mps_ledger_service_ledger_account_balance_snapshot
+        grain: >
+          One row per MPS ledger balance snapshot observation
+          (merchant_id × currency × balance_type × created_time) after
+          balance_type = CONFIRMED, created_time date = T-1, and merchant_id
+          in flagged_fraud, with LEFT JOIN of T-2 SPOT avg FX by currency.
+          Catalog view.sql collapses to one KPI row; MetricFlow rollup
+          reproduces that extract.
+        usage: >
+          Query metrics with metric_time__day (snapshot_day). Optional
+          group-by currency or merchant_id for breakdowns. With no extra
+          group-by, count_distinct / sum match the Tableau single-row
+          extract. Rows are already filtered to the rolling as-of window
+          (ledger T-1, FX T-2 SPOT).
+        query_time_group_by:
+          - snapshot_day
+          - currency
+          - merchant_id
+        parity_notes:
+          - "Omitted outer COUNT(DISTINCT) / SUM; finer snapshot grain for MetricFlow rollup."
+          - "Preserved balance_type = 'CONFIRMED' and merchant_id IN flagged_fraud (statistical object)."
+          - "Preserved rolling as-of: created_time date = current_date - 1; FX dt = current_date - 2 and rate_type = 1 (SPOT) with avg(cast(conversion_rate as double)) by trimmed currency_code."
+          - "LEFT JOIN FX on currency_code = currency (matches view.sql); unmatched FX yields null USD balances and those rows do not contribute to sums."
+          - "pos_balance_usd / neg_balance_usd = balance / conversion_rate only when balance > 0 / < 0 (same CASE as view.sql)."
+          - "snapshot_day from Hive wrapper (substr(created_time,1,10)); agg_time_dimension day grain. With T-1 filter baked, metric_time is typically current_date - 1."
+          - "Hive currency is already trimmed; FX CTE still applies ltrim(rtrim) to match view.sql LTRIM(RTRIM)."
+    semantic_model:
+      enabled: true
+      name: account_balance_74248b3f_e23f_53
+    agg_time_dimension: snapshot_day
+
+    columns:
+      - name: balance_snapshot_id
+        description: >
+          Surrogate primary key from the Hive wrapper —
+          merchant_id|currency|balance_type|created_time. One CONFIRMED
+          ledger snapshot row in this filtered Tableau view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: account_balance_snapshot
+          description: >
+            One MPS ledger account balance snapshot row in this Tableau view
+            after CONFIRMED / T-1 / flagged-fraud filters.
+
+      - name: merchant_id
+        description: >
+          Wish merchant ObjectId present on a T-1 CONFIRMED ledger snapshot and
+          in risk_datamart.flagged_fraud.
+        dimension:
+          type: categorical
+          label: merchant_id
+
+      - name: currency
+        description: >
+          ISO 4217 currency code of the ledger balance (trimmed). Join key to
+          the FX CTE currency_code.
+        dimension:
+          type: categorical
+          label: currency
+
+      - name: balance_type
+        description: >
+          Ledger balance bucket; filtered to CONFIRMED in this view.
+        dimension:
+          type: categorical
+          label: balance_type
+
+      - name: snapshot_day
+        description: >
+          Calendar day of the ledger snapshot instant
+          (cast(substring(created_time, 1, 10) as date)). Default metric time;
+          view.sql filters this to current_date - 1.
+        granularity: day
+        dimension:
+          type: time
+          label: snapshot_day
+
+      - name: created_time
+        description: >
+          Raw ledger as-of batch timestamp varchar from the Hive wrapper.
+        dimension:
+          type: categorical
+          label: created_time
+
+      - name: balance
+        description: >
+          Aggregate ledger account balance in source currency at the snapshot
+          instant (positive = Wish owes merchant; negative = merchant owes Wish).
+
+      - name: conversion_rate
+        description: >
+          T-2 SPOT average USD→currency rate (avg cast to double) for the
+          balance currency; null when FX join misses.
+
+      - name: pos_balance_usd
+        description: >
+          USD-normalized positive balance (balance / conversion_rate when
+          balance > 0; otherwise null). Catalog measure total_pos_balance.
+
+      - name: neg_balance_usd
+        description: >
+          USD-normalized negative balance (balance / conversion_rate when
+          balance < 0; otherwise null). Catalog measure total_neg_balance.
+
+    metrics:
+      - name: num_mids_with_balance
+        type: simple
+        label: num_mids_with_balance
+        description: >
+          Distinct flagged-fraud merchants with a T-1 CONFIRMED ledger balance
+          snapshot. Matches view.sql count(distinct merchant_id).
+        agg: count_distinct
+        expr: merchant_id
+
+      - name: total_pos_balance
+        type: simple
+        label: total_pos_balance
+        description: >
+          Sum of FX-converted positive CONFIRMED balances
+          (balance / conversion_rate when balance > 0). Matches view.sql
+          total_pos_balance.
+        agg: sum
+        expr: pos_balance_usd
+
+      - name: total_neg_balance
+        type: simple
+        label: total_neg_balance
+        description: >
+          Sum of FX-converted negative CONFIRMED balances
+          (balance / conversion_rate when balance < 0). Matches view.sql
+          total_neg_balance.
+        agg: sum
+        expr: neg_balance_usd

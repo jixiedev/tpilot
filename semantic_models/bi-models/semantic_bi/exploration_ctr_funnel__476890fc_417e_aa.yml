@@ -1,0 +1,417 @@
+version: 2
+
+models:
+  - name: exploration_ctr_funnel__476890fc_417e_aa
+    description: >
+      Exploration CTR funnel Custom SQL for Tableau Supply Data /
+      Exploration Dashboard. Logical view: daily exploration funnel from
+      search.ctr_exploration_daily_feed_client (cid-day rollup then day
+      totals with approx_percentile of client imps) LEFT JOIN platform
+      product metrics from wish.daily_commerce_product_metrics
+      (impressions > 0) on dt. Grain is one row per dt matching the
+      extract.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: Exploration Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,a39567ca-c69e-2068-7936-d1d9d160bdaa,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/exploration_dashboard/exploration_ctr_funnel__476890fc_417e_aa.json
+          physical_tables:
+            - search.ctr_exploration_daily_feed_client
+            - wish.daily_commerce_product_metrics
+          hive_models:
+            - ctr_exploration_daily_feed_client
+            - daily_commerce_product_metrics
+        grain: >
+          One row per dt. Exploration side: sum of server/client imps and
+          clicks and count(distinct cid) / count(distinct cid with
+          cs_imp > 0) after rolling feed-client rows to (dt, cid).
+          Platform side: distinct products and impression/view sums for
+          products with impressions > 0, left-joined on dt.
+        usage: >
+          Group by metric_time__day (dt). Prefer ratio metrics
+          (exploration_ctr, xpl_ctr_cs_side, client_imp_pct, etc.) over
+          manual sum/sum. Apply dt >= date '2022-05-01' at query time.
+          Sum metrics over multi-day ranges sum daily pre-aggregates
+          (matches Tableau sum([col])); distinct-pid and percentile
+          columns are day-scoped — multi-day SUM of n_pid / perc* is not
+          a true multi-day distinct or percentile.
+        query_time_filters:
+          - "dt >= date '2022-05-01' on both sources (catalog extract window; not baked)"
+        query_time_group_by:
+          - dt
+        parity_notes:
+          - >
+            Matched view.sql: xpl cid-day then day aggregate with
+            approx_percentile(cs_imp, 0.25/0.75/0.9), count(distinct cid)
+            and count(distinct cid with cs_imp > 0); platform_base with
+            impressions > 0; LEFT JOIN on dt.
+          - >
+            Omitted extract window dt >= '2022-05-01' as query-time
+            filter on both sources.
+          - >
+            Preserved platform filter impressions > 0 (definitional for
+            platform_base population).
+          - >
+            Hive wrappers expose dt as date; join is date-typed (catalog
+            compared varchar partitions).
+          - >
+            client imp% and xpl cs imp% share bound_formula
+            sum(cs_imp)/sum(imp); both declared as separate metrics
+            (client_imp_pct, xpl_cs_imp_pct) with catalog labels.
+          - >
+            perc25 / perc75 / perc90 are day-level approx_percentile
+            columns. Metric agg is sum (identity when grouped by dt);
+            SUM across days is not a true multi-day percentile.
+          - >
+            n_pid / n_cs_pid / n_platform_* are day-level distinct
+            counts; SUM across days sums daily distincts, not a
+            multi-day distinct.
+          - >
+            #Avg pid w. xpl cs imp and Daily cs imp use
+            sum(...) / countd(dt) via ratio over distinct_days
+            (dt_key).
+    semantic_model:
+      enabled: true
+      name: exploration_ctr_funnel_476890fc_417e_aa
+    agg_time_dimension: dt
+
+    columns:
+      - name: exploration_ctr_funnel_day_id
+        description: >
+          Surrogate primary key: varchar cast of dt (one exploration +
+          platform funnel row per calendar day).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: exploration_ctr_funnel_day
+          description: >
+            One calendar day of exploration CTR funnel joined to
+            platform product metrics.
+
+      - name: dt
+        description: >
+          Activity / metrics calendar day shared by exploration feed
+          client and commerce product metrics. Day grain; default
+          metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: dt_key
+        description: >
+          Varchar copy of dt for count_distinct day denominators in
+          average-daily ratio metrics (MetricFlow cannot countd the
+          time dimension directly).
+        dimension:
+          type: categorical
+          label: Date key
+
+      - name: imp
+        description: >
+          Daily sum of exploration server impressions
+          (expl_server_imps) after cid-day rollup. Pre-aggregated at
+          dt grain.
+
+      - name: cs_imp
+        description: >
+          Daily sum of exploration client impressions
+          (expl_client_imps) after cid-day rollup. Pre-aggregated at
+          dt grain.
+
+      - name: clk
+        description: >
+          Daily sum of exploration client clicks
+          (expl_client_clicks) after cid-day rollup. Pre-aggregated at
+          dt grain.
+
+      - name: cs_imp_p25
+        description: >
+          approx_percentile of per-cid cs_imp at 0.25 within the day
+          (view.sql cs_imp_p25 / Tableau perc25).
+
+      - name: cs_imp_p75
+        description: >
+          approx_percentile of per-cid cs_imp at 0.75 within the day
+          (view.sql cs_imp_p75 / Tableau perc75).
+
+      - name: cs_imp_p90
+        description: >
+          approx_percentile of per-cid cs_imp at 0.9 within the day
+          (view.sql cs_imp_p90 / Tableau perc90).
+
+      - name: n_pid
+        description: >
+          Count distinct exploration cids with any server/client
+          activity that day (after cid-day rollup).
+
+      - name: n_cs_pid
+        description: >
+          Count distinct exploration cids with cs_imp > 0 that day.
+
+      - name: n_platform_pid
+        description: >
+          Count distinct platform product_id with impressions > 0
+          that day (from daily_commerce_product_metrics).
+
+      - name: n_platform_cs_pid
+        description: >
+          Count distinct platform product_id with cs_impressions > 0
+          that day.
+
+      - name: platform_clk
+        description: >
+          Daily sum of product_views for products with impressions > 0
+          (Tableau platform_clk).
+
+      - name: platform_cs_imp
+        description: >
+          Daily sum of cs_impressions for products with impressions > 0.
+
+      - name: platform_ss_imp
+        description: >
+          Daily sum of impressions for products with impressions > 0
+          (Tableau platform_ss_imp).
+
+    metrics:
+      - name: clk
+        type: simple
+        label: clk
+        description: >
+          Sum of daily exploration client clicks (bound_formula clk).
+        agg: sum
+        expr: clk
+        fill_nulls_with: 0
+
+      - name: cs_imp
+        type: simple
+        label: cs_imp
+        description: >
+          Sum of daily exploration client impressions
+          (bound_formula cs_imp).
+        agg: sum
+        expr: cs_imp
+        fill_nulls_with: 0
+
+      - name: imp
+        type: simple
+        label: imp
+        description: >
+          Sum of daily exploration server impressions
+          (bound_formula imp).
+        agg: sum
+        expr: imp
+        fill_nulls_with: 0
+
+      - name: n_cs_pid
+        type: simple
+        label: n_cs_pid
+        description: >
+          Sum of daily distinct exploration cids with cs_imp > 0
+          (bound_formula n_cs_pid). Multi-day SUM is sum of daily
+          distincts, not a multi-day distinct.
+        agg: sum
+        expr: n_cs_pid
+        fill_nulls_with: 0
+
+      - name: n_pid
+        type: simple
+        label: n_pid
+        description: >
+          Sum of daily distinct exploration cids (bound_formula
+          n_pid). Multi-day SUM is sum of daily distincts.
+        agg: sum
+        expr: n_pid
+        fill_nulls_with: 0
+
+      - name: n_platform_cs_pid
+        type: simple
+        label: n_platform_cs_pid
+        description: >
+          Sum of daily distinct platform products with
+          cs_impressions > 0 (bound_formula n_platform_cs_pid).
+        agg: sum
+        expr: n_platform_cs_pid
+        fill_nulls_with: 0
+
+      - name: n_platform_pid
+        type: simple
+        label: n_platform_pid
+        description: >
+          Sum of daily distinct platform products with
+          impressions > 0 (bound_formula n_platform_pid).
+        agg: sum
+        expr: n_platform_pid
+        fill_nulls_with: 0
+
+      - name: platform_clk
+        type: simple
+        label: platform_clk
+        description: >
+          Sum of daily platform product_views
+          (bound_formula platform_clk).
+        agg: sum
+        expr: platform_clk
+        fill_nulls_with: 0
+
+      - name: platform_cs_imp
+        type: simple
+        label: platform_cs_imp
+        description: >
+          Sum of daily platform cs_impressions
+          (bound_formula platform_cs_imp).
+        agg: sum
+        expr: platform_cs_imp
+        fill_nulls_with: 0
+
+      - name: platform_ss_imp
+        type: simple
+        label: platform_ss_imp
+        description: >
+          Sum of daily platform impressions
+          (bound_formula platform_ss_imp).
+        agg: sum
+        expr: platform_ss_imp
+        fill_nulls_with: 0
+
+      - name: perc25
+        type: simple
+        label: perc25
+        description: >
+          Day-level approx_percentile(cs_imp, 0.25)
+          (bound_formula cs_imp_p25). Sum is identity when grouped by
+          dt; multi-day SUM is not a true percentile.
+        agg: sum
+        expr: cs_imp_p25
+
+      - name: perc75
+        type: simple
+        label: perc75
+        description: >
+          Day-level approx_percentile(cs_imp, 0.75)
+          (bound_formula cs_imp_p75). Sum is identity when grouped by
+          dt; multi-day SUM is not a true percentile.
+        agg: sum
+        expr: cs_imp_p75
+
+      - name: perc90
+        type: simple
+        label: perc90
+        description: >
+          Day-level approx_percentile(cs_imp, 0.9)
+          (bound_formula cs_imp_p90). Sum is identity when grouped by
+          dt; multi-day SUM is not a true percentile.
+        agg: sum
+        expr: cs_imp_p90
+
+      - name: distinct_days
+        type: simple
+        label: Distinct Days
+        description: >
+          count_distinct(dt_key) for average-daily ratio denominators
+          (Tableau countd(dt)).
+        agg: count_distinct
+        expr: dt_key
+
+      - name: avg_pid_w_xpl_cs_imp
+        type: ratio
+        label: "#Avg pid w. xpl cs imp"
+        description: >
+          Average daily distinct exploration cids with client imps:
+          sum(n_cs_pid) / countd(dt).
+        numerator: n_cs_pid
+        denominator: distinct_days
+
+      - name: daily_cs_imp
+        type: ratio
+        label: Daily cs imp
+        description: >
+          Average daily exploration client impressions:
+          sum(cs_imp) / countd(dt).
+        numerator: cs_imp
+        denominator: distinct_days
+
+      - name: exploration_ctr
+        type: ratio
+        label: Exploration CTR
+        description: >
+          Exploration click-through rate: sum(clk) / sum(imp).
+        numerator: clk
+        denominator: imp
+
+      - name: xpl_ctr_cs_side
+        type: ratio
+        label: Xpl CTR-cs side
+        description: >
+          Exploration CTR on client impressions:
+          sum(clk) / sum(cs_imp).
+        numerator: clk
+        denominator: cs_imp
+
+      - name: client_imp_pct
+        type: ratio
+        label: client imp%
+        description: >
+          Client impressions as share of server impressions:
+          sum(cs_imp) / sum(imp). Same formula as xpl_cs_imp_pct.
+        numerator: cs_imp
+        denominator: imp
+
+      - name: cs_imp_per_pid
+        type: ratio
+        label: cs imp per pid
+        description: >
+          Client impressions per cid with client imps:
+          sum(cs_imp) / sum(n_cs_pid).
+        numerator: cs_imp
+        denominator: n_cs_pid
+
+      - name: platform_client_imp_per_pid
+        type: ratio
+        label: platform client imp per pid
+        description: >
+          Platform client impressions per product with client imps:
+          sum(platform_cs_imp) / sum(n_platform_cs_pid).
+        numerator: platform_cs_imp
+        denominator: n_platform_cs_pid
+
+      - name: platform_client_imp_pct
+        type: ratio
+        label: platform client imp%
+        description: >
+          Platform client impressions as share of platform server
+          impressions: sum(platform_cs_imp) / sum(platform_ss_imp).
+        numerator: platform_cs_imp
+        denominator: platform_ss_imp
+
+      - name: platform_ctr
+        type: ratio
+        label: platform ctr
+        description: >
+          Platform CTR: sum(platform_clk) / sum(platform_cs_imp).
+        numerator: platform_clk
+        denominator: platform_cs_imp
+
+      - name: server_imp_per_pid
+        type: ratio
+        label: server imp per pid
+        description: >
+          Server impressions per exploration cid:
+          sum(imp) / sum(n_pid).
+        numerator: imp
+        denominator: n_pid
+
+      - name: xpl_cs_imp_pct
+        type: ratio
+        label: xpl cs imp%
+        description: >
+          Exploration client impressions as share of server
+          impressions: sum(cs_imp) / sum(imp). Same formula as
+          client_imp_pct; separate metric for catalog label parity.
+        numerator: cs_imp
+        denominator: imp

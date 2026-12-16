@@ -1,0 +1,352 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__795fd9f8_1e27_93
+    description: >
+      Quick Return Category Adhoc logical view for Ops Analytics /
+      custom_sql_query. Grain is one fact_trans_detail variation line after
+      left joins to wishpost (as-of max dt, 250-day lookback),
+      ppcx_funnel_nholmes (m_transaction_id), analytics__dim_refund_reasons,
+      and true_tags_clean. Population requires released_to_merchant_time.
+      view.sql GROUP BY aggregates are expressed as MetricFlow metrics at
+      this finer grain (count_distinct / average / sum).
+    config:
+      meta:
+        tableau:
+          project: Ops Analytics
+          workbook: Quick Return Category Adhoc
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,88022e73-096d-9331-096b-ede22d3da913,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/ops_analytics/quick_return_category_adhoc/custom_sql_query_sweeper__795fd9f8_1e27_93.json
+          physical_tables:
+            - analytics.dim_refund_reasons
+            - analytics.true_tags_clean
+            - customer_support.ppcx_funnel_nholmes
+            - wish.fact_trans_detail
+            - wishpost.wishpost_order_clean_full_cycle
+          hive_models:
+            - analytics__dim_refund_reasons
+            - true_tags_clean
+            - ppcx_funnel_nholmes
+            - fact_trans_detail
+            - wishpost_order_clean_full_cycle
+        grain: >
+          One row per fact_trans_detail variation line × matching
+          ppcx_funnel_nholmes line (join on m_transaction_id only; may
+          fan out). Surrogate quick_return_row_id =
+          transaction_variation_id|ppcx_funnel_line_id.
+        usage: >
+          Filter metric_time / released_to_merchant_date (and optionally
+          transaction_date / dt for the workbook extract window
+          2022-01-01..2022-09-28). Group by shipping_country, md_reason,
+          delivery_program, category_name, refund_flag, return_flag,
+          is_tracked_flag, refund_reason_category. orders /
+          transaction_count are distinct; paid_price / paid_shipping are
+          averages; gmv / refund_amount / sales_units / refunded_units /
+          return_* are sums.
+        query_time_group_by:
+          - category_name
+          - is_tracked_flag
+          - refund_date
+          - refund_flag
+          - released_to_merchant_date
+          - return_flag
+          - delivery_program
+          - md_reason
+          - refund_reason_category
+          - shipping_country
+        query_time_filters:
+          - name: extract_dt_window
+            sql: "dt >= date '2022-01-01'"
+            note: view.sql WHERE a.dt >= '2022-01-01' left as query-time.
+          - name: extract_transaction_date_window
+            sql: "transaction_date between date '2022-01-01' and date '2022-09-28'"
+            note: >
+              view.sql cast(from_unixtime(transaction_time) as date)
+              BETWEEN 2022-01-01 AND 2022-09-28 left as query-time.
+        parity_notes:
+          - >
+            Finer grain than view.sql GROUP BY 1..9: metrics reproduce
+            COUNT(DISTINCT) / AVG / SUM via MetricFlow rollup instead of
+            baking pre-aggregates (preferred for distinct/average parity
+            when grouping by a subset of dimensions).
+          - >
+            Preserved wishpost subquery filters: time >= to_unixtime(
+            date_add('day', -250, current_date)) and dt = max(dt).
+          - >
+            Preserved population filter released_to_merchant_time is not
+            null; extract date windows left as query-time filters.
+          - >
+            ppcx join on m_transaction_id only (same as view.sql) can
+            fan out vs fact variation grain; SUM measures may inflate
+            identically to the Custom SQL.
+          - >
+            Return Flag / Return Amount / Return Units follow Tableau
+            formula (md_reason in Item Returned To Sender /
+            Store Uploaded Inventory Return). bound_formula text that
+            compared md_reason = 'Return' is treated as a catalog typo.
+          - >
+            Catalog role=measure for refund_reason_category maps to a
+            categorical dimension (GROUP BY key in view.sql), not a
+            metric.
+          - >
+            Number of Records (sum 1) counts finer-grain join rows, not
+            pre-aggregated extract group rows.
+          - >
+            delivery_program CASE matches view.sql string compares on
+            is_wish_express ('true' / 'false').
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_795fd9f8_1e27_93
+    agg_time_dimension: released_to_merchant_date
+    primary_entity: quick_return_category_line
+
+    columns:
+      - name: quick_return_row_id
+        description: >
+          Surrogate key: transaction_variation_id|ppcx_funnel_line_id
+          (NULL-safe concat). Distinguishes ppcx fan-out rows.
+
+      - name: m_transaction_id
+        description: >
+          Merchant transaction id from fact_trans_detail; distinct key
+          for Orders.
+        entity:
+          type: foreign
+          name: m_transaction
+          description: Merchant-side transaction counted in Orders.
+
+      - name: c_transaction_id
+        description: >
+          Commerce transaction id from fact_trans_detail; distinct key
+          for Transaction_count.
+        entity:
+          type: foreign
+          name: c_transaction
+          description: Commerce transaction counted in Transaction_count.
+
+      - name: released_to_merchant_date
+        description: >
+          Calendar day from from_unixtime(released_to_merchant_time).
+          Default metric time; non-null for all rows in this view.
+        granularity: day
+        dimension:
+          type: time
+          label: Released_to_merchant_Date
+
+      - name: refund_date
+        description: >
+          Calendar day from from_unixtime(ppcx.refund_time). Null when
+          no matching PPCX refund line.
+        granularity: day
+        dimension:
+          type: time
+          label: Refund_Date
+
+      - name: transaction_date
+        description: >
+          Calendar day from from_unixtime(transaction_time). Use for
+          query-time extract window filters matching view.sql.
+        granularity: day
+        dimension:
+          type: time
+          label: transaction_date
+
+      - name: dt
+        description: >
+          fact_trans_detail Hive partition date. Use for query-time
+          dt >= 2022-01-01 extract filter.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: refund_reason_category
+        description: >
+          Refund reason category code from fact_trans_detail (view.sql
+          GROUP BY key). Catalog lists role=measure; declared here as
+          categorical dimension.
+        dimension:
+          type: categorical
+          label: refund_reason_category
+
+      - name: shipping_country
+        description: Shipping country from fact_trans_detail.
+        dimension:
+          type: categorical
+          label: shipping_country
+
+      - name: md_reason
+        description: >
+          titled_name from analytics__dim_refund_reasons joined on
+          refund_reason_category.
+        dimension:
+          type: categorical
+          label: md_reason
+
+      - name: delivery_program
+        description: >
+          Mapped delivery program (Unmanaged - nonwishpost / Wish_Express
+          / Unmanaged - wishpost / Local Pick Up / FBW-CN / raw
+          wishpost delivery_program).
+        dimension:
+          type: categorical
+          label: delivery_program
+
+      - name: category_name
+        description: Product category_name from true_tags_clean.
+        dimension:
+          type: categorical
+          label: Category_name
+
+      - name: refund_flag
+        description: >
+          Refunded when qty_refunded > 0, else Non_Refunded.
+        dimension:
+          type: categorical
+          label: Refund_Flag
+
+      - name: is_tracked_flag
+        description: >
+          coalesce(registered_post, registered) from wishpost as-of join.
+        dimension:
+          type: categorical
+          label: Is_Tracked_Flag
+
+      - name: return_flag
+        description: >
+          Return when md_reason is Item Returned To Sender or Store
+          Uploaded Inventory Return; else Not Returned.
+        dimension:
+          type: categorical
+          label: Return Flag
+
+      - name: paid_shipping
+        description: Line-level paid_shipping from fact_trans_detail.
+
+      - name: paid_price
+        description: Line-level paid_price from fact_trans_detail.
+
+      - name: gmv
+        description: Line-level gmv from fact_trans_detail.
+
+      - name: refund_amount
+        description: Line-level refund_amount from fact_trans_detail.
+
+      - name: quantity
+        description: Line-level quantity (Sales_Units input).
+
+      - name: qty_refunded
+        description: Line-level qty_refunded (Refunded_Units input).
+
+      - name: return_amount
+        description: >
+          refund_amount when return_flag = Return, else 0.
+
+      - name: return_units
+        description: >
+          qty_refunded when return_flag = Return, else 0.
+
+    metrics:
+      - name: orders
+        type: simple
+        label: Orders
+        description: >
+          Count distinct m_transaction_id (view.sql
+          Count(distinct A.m_transaction_id)).
+        agg: count_distinct
+        expr: m_transaction_id
+
+      - name: paid_shipping
+        type: simple
+        label: Paid_Shipping
+        description: >
+          Average paid_shipping (view.sql AVG(A.paid_shipping)).
+        agg: average
+        expr: paid_shipping
+
+      - name: paid_price
+        type: simple
+        label: Paid_Price
+        description: >
+          Average paid_price (view.sql AVG(A.paid_price)).
+        agg: average
+        expr: paid_price
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: >
+          Sum of line gmv (view.sql SUM(A.gmv)). May inflate if ppcx
+          join fans out (same as Custom SQL).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: Refund_Amount
+        description: >
+          Sum of line refund_amount (view.sql SUM(A.refund_amount)).
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: sales_units
+        type: simple
+        label: Sales_Units
+        description: >
+          Sum of line quantity (view.sql SUM(A.quantity)).
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: refunded_units
+        type: simple
+        label: Refunded_Units
+        description: >
+          Sum of line qty_refunded (view.sql SUM(A.qty_refunded)).
+        agg: sum
+        expr: qty_refunded
+        fill_nulls_with: 0
+
+      - name: transaction_count
+        type: simple
+        label: Transaction_count
+        description: >
+          Count distinct c_transaction_id (view.sql
+          Count(Distinct A.c_transaction_id)).
+        agg: count_distinct
+        expr: c_transaction_id
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at this model grain (Tableau Number of Records = 1).
+          Counts finer-grain join rows, not pre-aggregated extract
+          groups.
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: return_amount
+        type: simple
+        label: Return Amount
+        description: >
+          Sum of refund_amount when Return Flag = Return (Tableau
+          formula over md_reason return reasons).
+        agg: sum
+        expr: return_amount
+        fill_nulls_with: 0
+
+      - name: return_units
+        type: simple
+        label: Return Units
+        description: >
+          Sum of qty_refunded when Return Flag = Return (Tableau
+          formula over md_reason return reasons).
+        agg: sum
+        expr: return_units
+        fill_nulls_with: 0

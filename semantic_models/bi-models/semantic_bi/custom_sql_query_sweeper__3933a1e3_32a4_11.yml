@@ -1,0 +1,181 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__3933a1e3_32a4_11
+    description: >
+      China Post subsidy CREATE-event logical view for Merchant Payable /
+      ChinaPost Subsidy (new format) / custom_sql_query. One row per CREATE
+      lifecycle event (event = 3) from sweeper.chinapost_subsidy. Catalog
+      view.sql rolls to rebate_time (day) × localized_currency with
+      SUM(amounts) and COUNT(transaction_id); MetricFlow reproduces that
+      via group-by + sum/count. Extract window time >= 1546329600 is
+      query-time only.
+    config:
+      meta:
+        tableau:
+          project: Merchant Payable
+          workbook: ChinaPost Subsidy (new format)
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,2fd8e3bf-a841-1ba5-951e-f9b0d4240de4,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_payable/chinapost_subsidy_new_format/custom_sql_query_sweeper__3933a1e3_32a4_11.json
+          physical_tables:
+            - sweeper.chinapost_subsidy
+          hive_models:
+            - chinapost_subsidy
+        timezone: UTC
+        grain: >
+          One row per CREATE event (chinapost_subsidy_event_id, event = 3).
+          Catalog view.sql is one row per (rebate_time day, localized_currency);
+          MetricFlow rollup by metric_time (rebate_time) plus localized_currency
+          reproduces that grain.
+        usage: >
+          Group by metric_time__day (rebate_time) and/or localized_currency to
+          match the Custom SQL grain. Apply time >= 1546329600
+          (2019-01-01 00:00:00 CST / 08:00:00 UTC) as a query-time filter to
+          match the Tableau extract window.
+        query_time_filters:
+          - "time >= 1546329600 (2019-01-01 00:00:00 CST / 08:00:00 UTC; Tableau extract window; not baked into the view)"
+        query_time_group_by:
+          - "rebate_time"
+          - "localized_currency"
+        parity_notes:
+          - "Omitted view.sql final GROUP BY / SUM / COUNT; finer CREATE-event grain for MetricFlow rollup."
+          - "Kept event = 3 (CREATE) as view-definition filter (defines the statistical object)."
+          - "Omitted time >= 1546329600 extract window as query-time (not baked)."
+          - "rebate_time = Hive rebate_date (cast of rebate_time varchar to date); matches SUBSTRING(rebate_time, 1, 10) day grain."
+          - "cnt = COUNT(transaction_id) in view.sql → count of transaction_id at queried grain (not distinct)."
+          - "Number of Records = 1 → number_of_records (sum 1) at queried grain; at extract grain this counts (rebate_time, currency) groups only after group-by."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_3933a1e3_32a4_11
+    agg_time_dimension: rebate_time
+
+    columns:
+      - name: chinapost_subsidy_event_id
+        description: >
+          Surrogate primary key from Hive chinapost_subsidy
+          (transaction_id|event|time|rebate_tracking_id|id). One CREATE
+          event per row in this view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: chinapost_subsidy_create_event
+          description: >
+            One China Post subsidy CREATE lifecycle event in this payable view.
+
+      - name: transaction_id
+        description: >
+          Merchant transaction id. COUNT(transaction_id) key for cnt
+          (not distinct — matches view.sql).
+        entity:
+          type: foreign
+          name: transaction
+          description: Merchant transaction.
+
+      - name: rebate_time
+        description: >
+          Business accrual day from rebate_time varchar
+          (SUBSTRING(rebate_time, 1, 10) in view.sql; Hive rebate_date).
+          True grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: rebate_time
+
+      - name: localized_currency
+        description: >
+          ISO 4217 currency code for localized_rebate_amount (USD or CNY
+          on the China Post path).
+        dimension:
+          type: categorical
+          label: localized_currency
+
+      - name: rebate_amount
+        description: >
+          USD rebate amount on the CREATE event. Sum across group-by to
+          match view.sql SUM(rebate_amount).
+
+      - name: cny_amount
+        description: >
+          CNY-denominated subsidy component on the CREATE event. Sum to
+          match view.sql SUM(cny_amount).
+
+      - name: usd_amount
+        description: >
+          USD-denominated subsidy component on the CREATE event. Sum to
+          match view.sql SUM(usd_amount).
+
+      - name: localized_rebate_amount
+        description: >
+          Localized rebate amount in localized_currency on the CREATE
+          event. Sum to match view.sql SUM(localized_rebate_amount).
+
+      - name: time
+        description: >
+          Pipeline log emit Unix epoch seconds (UTC). Exposed for the
+          query-time extract window time >= 1546329600; not a MetricFlow
+          time dimension.
+
+    metrics:
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at the queried grain (Tableau Number of Records = 1).
+          With group-by rebate_time × localized_currency this counts
+          CREATE events in each bucket, not the number of extract groups.
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: cnt
+        type: simple
+        label: cnt
+        description: >
+          COUNT(transaction_id) matching view.sql. At rebate_time ×
+          localized_currency group-by this equals the Custom SQL cnt
+          (non-null transaction_id count, not distinct).
+        agg: count
+        expr: transaction_id
+        fill_nulls_with: 0
+
+      - name: rebate_amount
+        type: simple
+        label: rebate_amount
+        description: >
+          Sum of rebate_amount (USD) on CREATE events. Matches view.sql
+          SUM(rebate_amount) at rebate_time × localized_currency.
+        agg: sum
+        expr: rebate_amount
+        fill_nulls_with: 0
+
+      - name: cny_amount
+        type: simple
+        label: cny_amount
+        description: >
+          Sum of cny_amount on CREATE events. Matches view.sql
+          SUM(cny_amount).
+        agg: sum
+        expr: cny_amount
+        fill_nulls_with: 0
+
+      - name: localized_rebate_amount
+        type: simple
+        label: localized_rebate_amount
+        description: >
+          Sum of localized_rebate_amount on CREATE events. Matches
+          view.sql SUM(localized_rebate_amount).
+        agg: sum
+        expr: localized_rebate_amount
+        fill_nulls_with: 0
+
+      - name: usd_amount
+        type: simple
+        label: usd_amount
+        description: >
+          Sum of usd_amount on CREATE events. Matches view.sql
+          SUM(usd_amount).
+        agg: sum
+        expr: usd_amount
+        fill_nulls_with: 0

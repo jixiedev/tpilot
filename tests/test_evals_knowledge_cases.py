@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _model_names() -> set[str]:
-    return {p.stem for p in (ROOT / "semantic_models").glob("*/*.sql")}
+    return {p.stem for p in (ROOT / "semantic_models").glob("*/*/*.sql")}
 
 
 def _knowledge_tools() -> set[str]:

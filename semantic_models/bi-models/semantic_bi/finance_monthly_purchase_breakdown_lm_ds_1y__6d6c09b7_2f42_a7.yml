@@ -1,0 +1,453 @@
+version: 2
+
+models:
+  - name: finance_monthly_purchase_breakdown_lm_ds_1y__6d6c09b7_2f42_a7
+    description: >
+      Last-mile + Dropship (LM & DS) monthly purchase-cost breakdown
+      Custom SQL for Tableau Logistics / Logistics Finance Dashboard
+      New. Logical view over
+      wishpost.finance_monthly_purchase_breakdown_lm_ds_1y filtered to
+      the latest snapshot partition (dt in max(dt)). Grain is one row
+      per (sales_date, country, region, is_124, business_type,
+      purchase_pricing_channel, purchase_channel,
+      purchase_logistics_supplier, purchase_warehouse_supplier,
+      purchase_large_cargo_supplier). Fee columns are CNY-normalized
+      upstream; Currency / Exchange Rate conversion is query-time
+      only. delivery_program collapses business_type into A+ /
+      Fusion / EPC / Smart / Dropship / FBW / Others.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: Logistics Finance Dashboard New
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,5910b377-f2f6-9afc-6bd7-155145f965cc,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/logistics_finance_dashboard_new/finance_monthly_purchase_breakdown_lm_ds_1y__6d6c09b7_2f42_a7.json
+          physical_tables:
+            - wishpost.finance_monthly_purchase_breakdown_lm_ds_1y
+          hive_models:
+            - finance_monthly_purchase_breakdown_lm_ds_1y
+        grain: >
+          One row per (sales_date, country, region, is_124,
+          business_type, purchase_pricing_channel, purchase_channel,
+          purchase_logistics_supplier, purchase_warehouse_supplier,
+          purchase_large_cargo_supplier) in the latest dt partition
+          of finance_monthly_purchase_breakdown_lm_ds_1y. Each Hive
+          partition is a full rolling ~1-year LM + DS rebuild; max(dt)
+          avoids double-counting across partitions.
+        usage: >
+          Group by sales_day (metric_time), business_type,
+          delivery_program, country, region, is_124,
+          purchase_pricing_channel, purchase_channel,
+          purchase_logistics_supplier, purchase_warehouse_supplier,
+          and/or purchase_large_cargo_supplier. Filter sales_day for
+          the workbook date range. Sum fee metrics for CNY Purchase
+          LM & DS / fee buckets; for USD pass Currency / Exchange Rate
+          at query time. Post Purchase Dimension, Purchas LM & DS Fee
+          Filter, Logistics Cost Distribution Selector, Date Rollup,
+          Currency, and Exchange Rate are Tableau parameter switches
+          — pick the matching group-by / measure at query time (see
+          query_time_parameters).
+        query_time_filters: []
+        query_time_group_by:
+          - sales_day
+          - business_type
+          - delivery_program
+          - country
+          - region
+          - is_124
+          - purchase_pricing_channel
+          - purchase_channel
+          - purchase_logistics_supplier
+          - purchase_warehouse_supplier
+          - purchase_large_cargo_supplier
+          - dt
+        query_time_parameters:
+          - name: Post Purchase Dimension Selector
+            tableau: >
+              if [Post Purchase Dimension Selector] = 'All' then 'All'
+              ELSEIF [Post Purchase Dimension Selector] = 'Business Type'
+              then [Business Type]
+              ELSEIF [Post Purchase Dimension Selector] = 'Country'
+              then [Country]
+              ELSEIF [Post Purchase Dimension Selector] = 'Channel'
+              then [Purchase Logistics Supplier] end
+            note: >
+              Parameterized pivot dimension (catalog Post Purchase
+              Dimension). Do not materialize; group by business_type,
+              country, purchase_logistics_supplier, or omit group-by
+              for 'All' at query time.
+          - name: Purchas LM & DS Fee Filter
+            tableau: >
+              if [Purchas LM & DS Fee Filter] = 'All' then sum(all fee
+              columns) ELSEIF 'Logistics Fee' then
+              sum(purchase_logistics_fee) ELSEIF 'Insurance Fee' then
+              sum(purchase_insurance_fee) ELSEIF 'Volumetric Fee' then
+              sum(purchase_volumetric_fee) ELSEIF 'Others' then
+              sum(purchase_other_fees) ELSEIF 'Large Cargo Fee' then
+              sum(purchase_large_cargo_fee) ELSEIF 'Warehouse Fee'
+              then sum(purchase_warehouse_fee) ELSEIF 'VAT Fee' then
+              sum(purchase_vat_fee) END
+            note: >
+              Parameterized fee-bucket switch (catalog Purchase LM &
+              DS). Do not materialize; query purchase_lm_ds for All,
+              or the matching fee metric for a single bucket. Currency
+              conversion (when applied on the with-currency fields)
+              stays query-time.
+          - name: Logistics Cost Distribution Selector
+            tableau: >
+              CASE [Logistics Cost Distribution Selector]
+              WHEN 'Logistics Fee' THEN purchase_logistics_fee
+              WHEN 'Volumetric Fee' THEN purchase_volumetric_fee
+              WHEN 'Other Fees' THEN purchase_other_fees END
+            note: >
+              Parameterized fee pick for Purchase LM & DS
+              Distribution. Do not materialize; query the matching
+              fee metric at query time.
+          - name: Date Rollup
+            tableau: >
+              DATE(CASE [Date Rollup] WHEN 'Day' then [Date Value]
+              WHEN 'Week' then DATETRUNC('week', [Date Value])
+              WHEN 'Month' then DATETRUNC('month',[Date Value]) END)
+            note: >
+              Query metric_time at day / week / month grain on
+              sales_day instead of materializing Sales Date.
+          - name: Currency
+            tableau: >
+              if [Currency] = 'CNY' THEN fee
+              ELSEIF [Currency] = 'USD' THEN ROUND(fee / [Exchange Rate],2)
+              END
+            note: >
+              Applies to Purchase * Fee with currency fields and
+              Purchase LM & DS when those fields are used. CNY → raw
+              fee columns (already CNY-normalized upstream). USD →
+              divide by Exchange Rate parameter then sum/round
+              client-side.
+          - name: Exchange Rate
+            tableau: "[Exchange Rate]"
+            note: >
+              Tableau parameter used only when Currency = USD. Not in
+              view.sql or physical table.
+        parity_notes:
+          - >
+            Preserved view.sql snapshot filter dt in (select max(dt)
+            ...). Required: each partition is a full rolling 1y LM +
+            DS rebuild; omitting it double-counts.
+          - >
+            Listed physical columns explicitly (no SELECT *); added
+            sales_day = cast(sales_date as date) for MetricFlow time
+            and delivery_program CASE for the Tableau calculated
+            field.
+          - >
+            Fee columns are CNY-normalized upstream. with-currency
+            fields and Purchase LM & DS fee-filter / distribution
+            switches need Currency / Exchange Rate / Purchas LM & DS
+            Fee Filter / Logistics Cost Distribution Selector
+            parameters — query-time only. purchase_lm_ds metric
+            implements the All branch (sum of seven fee columns).
+          - >
+            Delivery Program CASE matches the Tableau formula
+            (Combined variants → base program; Dropship / FBW /
+            Others). This Hive table's closed set is Dropship, FBW,
+            EPC Combined, A+ Combined, Fusion Combined, Smart
+            Combined — non-Combined A+/Fusion/EPC/Smart branches are
+            defensive parity with the workbook calc.
+          - >
+            Catalog field 124_chart has bound_formula [124_chart]
+            with no matching column in view.sql / Hive table; not
+            materialized. Use is_124 for 124 vs non-124 grouping.
+          - >
+            Number of Records = count of rows (expr 1) at query grain.
+          - >
+            After max(dt), dt is constant across rows; sales_day
+            (from sales_date) is the analytical time (Date Range /
+            Sales Date / Date Value backbone).
+          - >
+            No joins — single Hive ref. Grain matches Hive wrapper
+            grain within the latest partition. time is ETL write
+            marker only (catalog role=measure); never a business date.
+    semantic_model:
+      enabled: true
+      name: finance_monthly_purchase_breakdown_lm_ds_1y_6d6c09b7_2f42_a7
+    agg_time_dimension: sales_day
+    primary_entity: finance_monthly_purchase_breakdown_lm_ds_1y_row
+
+    columns:
+      - name: dt
+        description: >
+          Snapshot / Hive partition date. After the max(dt) filter this
+          is constant — the as-of snapshot date, not business
+          recognition.
+        is_partition: true
+        dimension:
+          type: categorical
+          label: dt
+
+      - name: sales_date
+        description: >
+          Business sales-payment date raw varchar (YYYY-MM-DD). Tableau
+          field Date Value. Prefer sales_day for time analytics.
+        dimension:
+          type: categorical
+          label: Date Value
+
+      - name: sales_day
+        description: >
+          Cast of sales_date to date. Default metric time and Tableau
+          Date Range / Sales Date backbone (day grain; week/month via
+          metric_time rollup).
+        granularity: day
+        dimension:
+          type: time
+          label: Date Range
+
+      - name: country
+        description: >
+          Destination country short code (ISO 3166-1 alpha-2-style).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: region
+        description: >
+          Geographic region — European States, Americas, ROW, Other.
+        dimension:
+          type: categorical
+          label: region
+
+      - name: business_type
+        description: >
+          Delivery / purchase program — Dropship, FBW, EPC Combined,
+          A+ Combined, Fusion Combined, Smart Combined.
+        dimension:
+          type: categorical
+          label: Business Type
+
+      - name: delivery_program
+        description: >
+          Tableau Delivery Program — collapses business_type into A+,
+          Fusion, EPC, Smart, Dropship, FBW, or Others (Combined
+          variants map to the base program).
+        dimension:
+          type: categorical
+          label: Delivery Program
+
+      - name: is_124
+        description: >
+          124-channel flag — '124' or 'non-124'.
+        dimension:
+          type: categorical
+          label: is_124
+
+      - name: purchase_pricing_channel
+        description: >
+          Pricing-channel display string
+          ("name (pricing_channel_code)").
+        dimension:
+          type: categorical
+          label: purchase_pricing_channel
+
+      - name: purchase_channel
+        description: >
+          Order / logistics channel display string
+          ("name (channel_code)").
+        dimension:
+          type: categorical
+          label: purchase_channel
+
+      - name: purchase_logistics_supplier
+        description: >
+          Logistics carrier / supplier display string
+          ("entity_name (entity_code)").
+        dimension:
+          type: categorical
+          label: Purchase Logistics Supplier
+
+      - name: purchase_warehouse_supplier
+        description: >
+          Warehouse supplier display string
+          ("entity_name (entity_code)").
+        dimension:
+          type: categorical
+          label: Purchase Warehouse Supplier
+
+      - name: purchase_large_cargo_supplier
+        description: >
+          Large-cargo supplier display string ("name (code)").
+        dimension:
+          type: categorical
+          label: Purchase Large Cargo Supplier
+
+      - name: volume
+        description: >
+          Parcel volume (deduped tracking-id count) per cell. Catalog
+          Volume.
+
+      - name: weight
+        description: >
+          Shipment weight in kg per cell. Catalog Weight.
+
+      - name: purchase_logistics_fee
+        description: >
+          Purchase logistics fee (CNY). Catalog Purchase Logistics
+          Fee.
+
+      - name: purchase_other_fees
+        description: >
+          Residual purchase fees (CNY); excludes insurance,
+          volumetric, VAT. Catalog Purchase Other Fees.
+
+      - name: purchase_insurance_fee
+        description: >
+          Purchase insurance fee (CNY). Catalog Purchase Insurance
+          Fee.
+
+      - name: purchase_volumetric_fee
+        description: >
+          Purchase volumetric fee (CNY). Catalog
+          purchase_volumetric_fee.
+
+      - name: purchase_warehouse_fee
+        description: >
+          Purchase warehouse fee (CNY). Catalog
+          purchase_warehouse_fee.
+
+      - name: purchase_large_cargo_fee
+        description: >
+          Purchase large-cargo / linehaul fee (CNY). Catalog
+          purchase_large_cargo_fee.
+
+      - name: purchase_vat_fee
+        description: >
+          Purchase VAT fee (CNY). Catalog purchase_vat_fee.
+
+      - name: time
+        description: >
+          Unix epoch seconds when the record was created (ETL write).
+          Catalog role=measure. Not business event time.
+
+    metrics:
+      - name: purchase_logistics_fee
+        type: simple
+        label: Purchase Logistics Fee
+        description: >
+          Sum of purchase_logistics_fee (CNY) — catalog Purchase
+          Logistics Fee / Logistics Fee branch of Purchase LM & DS.
+        agg: sum
+        expr: purchase_logistics_fee
+        fill_nulls_with: 0
+
+      - name: purchase_other_fees
+        type: simple
+        label: Purchase Other Fees
+        description: >
+          Sum of purchase_other_fees (CNY) — catalog Purchase Other
+          Fees / Others branch of Purchase LM & DS.
+        agg: sum
+        expr: purchase_other_fees
+        fill_nulls_with: 0
+
+      - name: purchase_insurance_fee
+        type: simple
+        label: Purchase Insurance Fee
+        description: >
+          Sum of purchase_insurance_fee (CNY) — catalog Purchase
+          Insurance Fee / Insurance Fee branch of Purchase LM & DS.
+        agg: sum
+        expr: purchase_insurance_fee
+        fill_nulls_with: 0
+
+      - name: purchase_volumetric_fee
+        type: simple
+        label: purchase_volumetric_fee
+        description: >
+          Sum of purchase_volumetric_fee (CNY) — catalog
+          purchase_volumetric_fee / Volumetric Fee branch of Purchase
+          LM & DS.
+        agg: sum
+        expr: purchase_volumetric_fee
+        fill_nulls_with: 0
+
+      - name: purchase_warehouse_fee
+        type: simple
+        label: purchase_warehouse_fee
+        description: >
+          Sum of purchase_warehouse_fee (CNY) — catalog
+          purchase_warehouse_fee / Warehouse Fee branch of Purchase
+          LM & DS.
+        agg: sum
+        expr: purchase_warehouse_fee
+        fill_nulls_with: 0
+
+      - name: purchase_large_cargo_fee
+        type: simple
+        label: purchase_large_cargo_fee
+        description: >
+          Sum of purchase_large_cargo_fee (CNY) — catalog
+          purchase_large_cargo_fee / Large Cargo Fee branch of
+          Purchase LM & DS.
+        agg: sum
+        expr: purchase_large_cargo_fee
+        fill_nulls_with: 0
+
+      - name: purchase_vat_fee
+        type: simple
+        label: purchase_vat_fee
+        description: >
+          Sum of purchase_vat_fee (CNY) — catalog purchase_vat_fee /
+          VAT Fee branch of Purchase LM & DS.
+        agg: sum
+        expr: purchase_vat_fee
+        fill_nulls_with: 0
+
+      - name: purchase_lm_ds
+        type: simple
+        label: Purchase LM & DS
+        description: >
+          Sum of all seven LM + DS fee columns (CNY) — catalog
+          Purchase LM & DS with Purchas LM & DS Fee Filter = All.
+          Other fee-filter branches are the individual fee metrics
+          above; Currency / Exchange Rate conversion is query-time.
+        agg: sum
+        expr: >
+          purchase_logistics_fee + purchase_other_fees
+          + purchase_insurance_fee + purchase_volumetric_fee
+          + purchase_warehouse_fee + purchase_large_cargo_fee
+          + purchase_vat_fee
+        fill_nulls_with: 0
+
+      - name: volume
+        type: simple
+        label: Volume
+        description: >
+          Sum of volume (deduped tracking-id count) — catalog Volume.
+        agg: sum
+        expr: volume
+        fill_nulls_with: 0
+
+      - name: weight
+        type: simple
+        label: Weight
+        description: >
+          Sum of weight in kg — catalog Weight.
+        agg: sum
+        expr: weight
+        fill_nulls_with: 0
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at query grain — catalog Number of Records (bound
+          formula 1).
+        agg: sum
+        expr: "1"
+
+      - name: time
+        type: simple
+        label: time
+        description: >
+          Sum of record-create unix time — catalog measure role on the
+          time column (audit / lag use; prefer filtering not summing).
+        agg: sum
+        expr: time

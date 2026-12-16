@@ -1,0 +1,331 @@
+version: 2
+
+models:
+  - name: search_metrics__082e1a09_51ac_33
+    description: >
+      Tableau Custom SQL datasource for Consumer Data / Search Main Dash:
+      daily search / feed impression funnel metrics at grain dt × country_code
+      × client × user_type × gender × source × feed_type. Aggregates
+      search.daily_impression_context (COUNT impressions, SUM clicks / ATC /
+      orders / GMV / PB revenue / position sums). Rate and average-position
+      KPIs are ratio metrics over those additive measures.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: Search Main Dash
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,4b563462-21b0-a54d-9873-38d1acaeda2b,PROD)
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/search_main_dash/search_metrics__082e1a09_51ac_33.json
+          physical_tables:
+            - search.daily_impression_context
+          hive_models:
+            - daily_impression_context
+        usage: >
+          Query-time group-by dimensions from this catalog: dt, country_code,
+          client, user_type, gender, source, feed_type. Always filter
+          metric_time / dt first for partition pruning. Apply the workbook
+          60-day lookback (dt >= Pacific today - 60) at query time. Additive
+          measures (impression, click, atc, txn, gmv, gmv_pos_*,
+          total_pb_revenue, total_*_position) may be summed across grain
+          keys; use ratio metrics (aiv, *_rate, average_*_position,
+          average_displayed_price) for rates — do not average precomputed
+          ratios. feed_type is the Tableau CASE over tid / category_id /
+          feed_id (not the Hive wrapper feed_type). total_displayed_price is
+          always 0 in this extract (Average Displayed Price is therefore 0).
+        parity_notes: >
+          Custom SQL WHERE dt >= CAST(DATE_ADD('day', -60,
+          DATE(FROM_UNIXTIME(TO_UNIXTIME(NOW()), 'America/Los_Angeles')))
+          AS VARCHAR) is not baked into this view — query-time filter.
+          Commented BlitzBuyFeed / RecentlyViewedFeed branches in view.sql
+          are inactive and omitted. user_type uses request_time -
+          from_base(substr(uid,1,8),16) <= 7 days (New vs Existing).
+          gender maps only codes '1'/'2' (Male/Female); else Unknown —
+          does not use Hive gender_name ('1.0'/'2.0' handling). client null
+          → 'Other'. Column total_pb_revenue matches view alias
+          total_PB_revenue (snake_case).
+    semantic_model:
+      enabled: true
+      name: search_metrics_082e1a09_51ac_33
+    agg_time_dimension: dt
+
+    columns:
+      - name: search_metrics_id
+        description: >
+          Surrogate primary key:
+          dt|country_code|client|user_type|gender|source|feed_type.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: search_metrics_row
+          description: >
+            One feed-surface metrics slice for a Pacific calendar day ×
+            country × client × user_type × gender × source × feed_type.
+
+      - name: dt
+        description: >
+          Pacific calendar day (Hive partition) from
+          daily_impression_context — show-date batch, not request_time.
+          True grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: country_code
+        description: ISO 3166-1 alpha-2 country from the impression row.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: client
+        description: >
+          Client channel; null upstream clients mapped to 'Other' per
+          view.sql.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: user_type
+        description: >
+          New if request_time - ObjectId-derived uid create time <= 7 days;
+          else Existing.
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: gender
+        description: >
+          Male / Female / Unknown from gender codes '1' / '2' / else.
+        dimension:
+          type: categorical
+          label: gender
+
+      - name: source
+        description: >
+          Product Boost vs organic slice ('pb' / 'organic') from the
+          impression row.
+        dimension:
+          type: categorical
+          label: source
+
+      - name: feed_type
+        description: >
+          Tableau feed surface bucket from tid / category_id / feed_id
+          (LatestFeed, RelatedFeed, SearchFeed, BrandFeed, ExpressFeed,
+          Temp_*, Unknown). Distinct from Hive daily_impression_context
+          feed_type.
+        dimension:
+          type: categorical
+          label: feed_type
+
+      - name: impression
+        description: Count of enriched impression rows at this grain (COUNT(*)).
+      - name: click
+        description: Sum of attributed clicks at this grain.
+      - name: atc
+        description: Sum of attributed add-to-carts at this grain.
+      - name: txn
+        description: >
+          Sum of attributed order quantities (line units) at this grain —
+          view.sql SUM(orders) AS txn.
+      - name: gmv
+        description: Sum of attributed transaction GMV at this grain.
+      - name: gmv_pos_25
+        description: GMV from impressions with tile position <= 25.
+      - name: gmv_pos_50
+        description: GMV from impressions with tile position <= 50.
+      - name: gmv_pos_100
+        description: GMV from impressions with tile position <= 100.
+      - name: total_displayed_price
+        description: >
+          Always 0 in this Custom SQL extract (placeholder; Average
+          Displayed Price is therefore 0).
+      - name: total_pb_revenue
+        description: Sum of Product Boost click revenue at this grain.
+      - name: total_click_position
+        description: >
+          Sum of tile position for rows with clicks > 0 (numerator for
+          Average Click Position).
+      - name: total_atc_position
+        description: >
+          Sum of tile position for rows with add_to_carts > 0 (numerator
+          for Average ATC Position).
+      - name: total_txn_position
+        description: >
+          Sum of tile position for rows with orders > 0 (numerator for
+          Average TXN Position).
+
+    metrics:
+      - name: impression
+        type: simple
+        label: impression
+        description: Sum of pre-aggregated impression counts at view grain.
+        agg: sum
+        expr: impression
+        fill_nulls_with: 0
+
+      - name: click
+        type: simple
+        label: click
+        description: Sum of pre-aggregated attributed clicks at view grain.
+        agg: sum
+        expr: click
+        fill_nulls_with: 0
+
+      - name: atc
+        type: simple
+        label: atc
+        description: Sum of pre-aggregated attributed add-to-carts at view grain.
+        agg: sum
+        expr: atc
+        fill_nulls_with: 0
+
+      - name: txn
+        type: simple
+        label: txn
+        description: >
+          Sum of pre-aggregated attributed order quantities (SUM(orders)).
+        agg: sum
+        expr: txn
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: Sum of pre-aggregated attributed transaction GMV.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: gmv_pos_25
+        type: simple
+        label: gmv_pos_25
+        description: Sum of GMV from impressions with position <= 25.
+        agg: sum
+        expr: gmv_pos_25
+        fill_nulls_with: 0
+
+      - name: gmv_pos_50
+        type: simple
+        label: gmv_pos_50
+        description: Sum of GMV from impressions with position <= 50.
+        agg: sum
+        expr: gmv_pos_50
+        fill_nulls_with: 0
+
+      - name: gmv_pos_100
+        type: simple
+        label: gmv_pos_100
+        description: Sum of GMV from impressions with position <= 100.
+        agg: sum
+        expr: gmv_pos_100
+        fill_nulls_with: 0
+
+      - name: total_displayed_price
+        type: simple
+        label: total_displayed_price
+        description: >
+          Sum of total_displayed_price (always 0 in this extract).
+        agg: sum
+        expr: total_displayed_price
+        fill_nulls_with: 0
+
+      - name: total_pb_revenue
+        type: simple
+        label: total_PB_revenue
+        description: Sum of Product Boost click revenue at view grain.
+        agg: sum
+        expr: total_pb_revenue
+        fill_nulls_with: 0
+
+      - name: total_click_position
+        type: simple
+        label: total_click_position
+        description: Sum of click-weighted tile positions at view grain.
+        agg: sum
+        expr: total_click_position
+        fill_nulls_with: 0
+
+      - name: total_atc_position
+        type: simple
+        label: total_atc_position
+        description: Sum of ATC-weighted tile positions at view grain.
+        agg: sum
+        expr: total_atc_position
+        fill_nulls_with: 0
+
+      - name: total_txn_position
+        type: simple
+        label: total_txn_position
+        description: Sum of order-weighted tile positions at view grain.
+        agg: sum
+        expr: total_txn_position
+        fill_nulls_with: 0
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: Average item value — sum(gmv) / sum(txn).
+        numerator: gmv
+        denominator: txn
+
+      - name: atc_rate
+        type: ratio
+        label: "ATC Rate "
+        description: sum(atc) / sum(click).
+        numerator: atc
+        denominator: click
+
+      - name: average_atc_position
+        type: ratio
+        label: Average ATC Position
+        description: sum(total_atc_position) / sum(atc).
+        numerator: total_atc_position
+        denominator: atc
+
+      - name: average_click_position
+        type: ratio
+        label: Average Click Position
+        description: sum(total_click_position) / sum(click).
+        numerator: total_click_position
+        denominator: click
+
+      - name: average_displayed_price
+        type: ratio
+        label: Average Displayed Price
+        description: >
+          sum(total_displayed_price) / sum(impression). Always 0 in this
+          extract because total_displayed_price is hardcoded to 0.
+        numerator: total_displayed_price
+        denominator: impression
+
+      - name: average_txn_position
+        type: ratio
+        label: Average TXN Position
+        description: sum(total_txn_position) / sum(txn).
+        numerator: total_txn_position
+        denominator: txn
+
+      - name: click_rate
+        type: ratio
+        label: Click Rate
+        description: sum(click) / sum(impression).
+        numerator: click
+        denominator: impression
+
+      - name: conversion_rate
+        type: ratio
+        label: Conversion Rate
+        description: sum(txn) / sum(impression).
+        numerator: txn
+        denominator: impression
+
+      - name: purchase_rate
+        type: ratio
+        label: Purchase Rate
+        description: sum(txn) / sum(atc).
+        numerator: txn
+        denominator: atc

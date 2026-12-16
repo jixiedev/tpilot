@@ -39,6 +39,7 @@ Related docs:
 | `evals/timing.py` | `EvalTimer` (LangChain callback): wall time plus every model and tool call, by stage and by tool; reported, not scored |
 | `evals/selection_report.py` | Markdown report and re-scoring of `--out` files (paired variant comparison) |
 | `evals/cases/<agent>/*.json` | The batches |
+| `evals/cases/<agent>/README.md` | What each batch of that agent tests and how its cases are scored: [warehouse](cases/warehouse/README.md), [knowledge](cases/knowledge/README.md), [lead](cases/lead/README.md), [model_selection](cases/model_selection/README.md) |
 | `evals/results/<agent>/` | Finished runs of that agent's evals: `--out` JSON files (and their `.partial.jsonl`) plus a `README.md` write-up of what was run and found |
 
 Tests: `tests/test_evals_framework.py`, `tests/test_evals_answer_match.py`, `tests/test_evals_knowledge_cases.py`, `tests/test_model_selection_eval.py`.
@@ -47,8 +48,9 @@ Tests: `tests/test_evals_framework.py`, `tests/test_evals_answer_match.py`, `tes
 
 | Agent | Batch | Cases | Objective |
 |-------|-------|-------|-----------|
-| `warehouse` | `find_table` | 52 | Golden queries: the table that answers a data question, described by grain, filters and purpose (22 of 71 also name a look-alike to avoid). Warehouse answers directly, without the SQL review gate, as `{"models_selected": ["<db>.<table>"], "proposed_sql": ["..."]}` (empty lists when it cannot tell). Scores the selected source, that the proposed SQL reads the right table and compiles on Trino (EXPLAIN only), that the table was found, that no gate tool was used, and a 12-call budget |
+| `warehouse` | `find_table` | 52 | Hive golden queries, on the `hive` metric catalog: the table that answers a data question, described by grain, filters and purpose (22 of 71 also name a look-alike to avoid). Warehouse answers directly, without the SQL review gate, as `{"models_selected": ["<db>.<table>"], "proposed_sql": ["..."]}` (empty lists when it cannot tell). Scores the selected source, that the proposed SQL reads the right table and compiles on Trino (EXPLAIN only), that the table was found, that no gate tool was used, and a 12-call budget |
 | `warehouse` | `find_metric` | 19 | As `find_table`, for a metric: `models_selected` holds `<db>.<table>.<metric>` |
+| `warehouse` | `golden_query` | 149 | Golden queries from the metric ontology: a business question about one member, answered by any model whose metric computes it, Hive (`<db>.<table>.<metric>`) or Tableau (`semantic_bi.<model>.<metric>`). `answer.models_selected` is `any_of` the accepted models; the proposed SQL must read the Hive tables of an accepted model (`expected_sql_tables` `any_of`, one set per model) and compile on Trino. `kind` is `<coverage>:<target kind>` (`hive_only:hive`, `tableau_only:tableau`, `both:hive`, `both:tableau`) |
 | `knowledge` | `metric_definition` | 12 | Metric definitions from the metric catalog: `search_metric_catalog` → `describe_metric_models`; scores `root_id`, `member_id` and an accepted `model` (lookalike members, a Chinese query) |
 | `knowledge` | `not_in_catalog` | 1 | A metric not in the catalog: stop after two catalog searches and answer `null` |
 | `knowledge` | `lineage_dag` | 7 | The Airflow DAG (and task) that produces a table, from DataHub lineage |
@@ -67,6 +69,15 @@ Tests: `tests/test_evals_framework.py`, `tests/test_evals_answer_match.py`, `tes
 | `lead` | `report_specialist_error` | 1 | A specialist's infrastructure error is reported, not debugged |
 | `model_selection` | `metric`, `lookalike`, `entity`, `out_of_corpus` | 41, 14, 7, 7 | Pick the dbt model for a data question, per retrieval variant (`rag`, `catalog`, `hybrid`) |
 
+The warehouse golden-query batches all run on the one metric catalog (Hive and Tableau models; `config/metrics/README.md`):
+
+| Batch | Source | Accepted answer |
+|-------|--------|-----------------|
+| `find_table`, `find_metric` | Hand-picked Hive golden queries (Nov 20 baseline: 0.981) | The Hive table or metric |
+| `golden_query` | docorder `golden_query`: one case per ontology member, 50 Hive-only, 50 Tableau-only and 50 shared members | Any model that computes the member's number; SQL on Hive tables |
+
+`scripts/build_golden_batch.py` writes `golden_query.json` from docorder's `golden_query_eval.json` (`--with-sql-result` also turns on `sql_result`, which runs SQL on Trino; off by default); how the cases were made is in that job's README. A batch can still pin another catalog with `run.run_context` (`{"metric_catalog": "<name>"}`) or `--run-context metric_catalog=<name>`, for catalogs defined under `metric_catalogs` in `config/semantic.toml`.
+
 The lineage gold comes from `semantic_models` `config.meta` (`dag`, `task`, `upstream_table`) because DataHub was unreachable when the cases were written; each case's `notes` says to verify it against DataHub.
 
 ## Batch file
@@ -78,6 +89,7 @@ The lineage gold comes from `semantic_models` `config.meta` (`dag`, `task`, `ups
   "run": {                                         // optional
     "stub_specialists": true,                      // record delegations, run no specialist (lead)
     "gate_reply": "approve",                       // answer every human gate with this reply
+    "run_context": {"metric_catalog": "hive"},     // every agent's run_context (CLI --run-context wins)
     "variants": {"rag": {"retrieval": "rag"}}      // run once per variant with these run_context overrides
   },
   "defaults": {"total_rounds": 4},                 // merged under every case
@@ -123,9 +135,10 @@ A case runs only the checks whose keys it sets; its score is their mean.
 | `allowed_tools` / `forbidden_tools` | `tool_policy` | 0 if any call is outside `allowed_tools` or in `forbidden_tools`, else 1 |
 | `expected_tables` | `tables` | `score_sequence` over the tables the turn settled on, by model name: Databot's cards (approved, else review, else committed); Warehouse's reviewed-SQL tables, else the models it staged |
 | `expected_reply` | `reply` | The trimmed reply equals this string exactly (the query states the format) |
-| `expected_sql_tables` | `sql_tables` | Share of the expected tables that the reply's `proposed_sql` reads (FROM / JOIN, catalog prefix ignored) |
+| `expected_sql_tables` | `sql_tables` | Share of the expected tables that the reply's `proposed_sql` reads (FROM / JOIN, catalog prefix ignored). `{"any_of": [[...], ...]}` gives one table set per accepted answer; the closest set is scored |
 | `expect_sql_compiles` | `sql_compiles` | Share of the reply's `proposed_sql` statements that Trino can plan with `EXPLAIN`; nothing is executed |
 | `expect_sql_runs` | `sql_runs` | The approved SQL executed without error (Databot `execution_result`, Warehouse `execution`); `false` expects it not to run |
+| `expect_sql_result` | `sql_result` | Opt-in; no shipped batch sets it. Runs the reply's first `proposed_sql` and the case's `reference_sql` on Trino (read-only, `${start_dt}`/`${end_dt}` filled with a fixed week, `EVAL_SQL_RESULT_WINDOW=start,end` to change it) and compares the numbers: the reference's last numeric column, per day when both results have a date column (share of matching days, best-matching reply column, 0.5% tolerance), else the window totals. Not scored when the reference fails or returns nothing; 0 when the reply's SQL fails |
 
 First move (`decision`), from the turn's messages: `plan` if the first tool batch calls `write_plan`; `delegate` if it (or a later step) delegates; `clarify` if no tools and the reply ends with `?`; else `answer`.
 
@@ -140,6 +153,7 @@ The reply is searched for a JSON object: the first fenced ```` ```json ```` bloc
 | `null` | The reply's value is `null` (or `""`, `"null"`, `"none"`) |
 | list, reply scalar | The value is one of the items (several acceptable answers) |
 | list, reply list | Every expected item is in the reply's list, any order, extras allowed |
+| `{"any_of": [a, b, ...]}` | The reply value matches one of the alternatives, each by these rules (an alternative that is a list needs all its items) |
 
 ## How a run works
 
@@ -197,6 +211,8 @@ uv run python -m evals -a knowledge --fail-under 0.8
 | `--variants` / `--arms` | Run only these variants of batches that define `run.variants` |
 | `--run-context KEY=VALUE` | Extra `run_context` for every agent built (repeatable); `--rag-collection NAME` is a shortcut |
 | `--out` | Write every run and the per-variant summary to a JSON file; keep runs worth keeping in `evals/results/<agent>/` |
+| `--concurrency N` / `-j N` | Run N turns at once (default 1). Each turn gets its own agent; per LLM and run_context a pool of up to N agents is built on demand and reused. Results keep case order; the per-run lines print as runs finish |
+| `--resume` | With `--out`: keep the finished runs in `<out>.partial.jsonl` and run only the rest. Runs that errored or were cancelled run again. Restored runs keep their stored scores; they are not re-scored |
 | `--fail-under` | Exit `1` when the suite average is below this value |
 | `--list-groups` / `--list-cases` / `--list-models` | Print `<agent>/<batch>`, the cases of `--agent` (and `--groups`), or model names, and exit |
 
@@ -254,7 +270,7 @@ Report and re-score stored replies against the current cases and parser (no new 
 uv run python -m evals.selection_report --rescore evals/results/model_selection/69_*.json
 ```
 
-Results and analysis of the 69-case run: [`results/model_selection/README.md`](results/model_selection/README.md). The `rag` and `hybrid` variants need Qdrant and the embedding models; `catalog` only reads `config/metrics/`.
+Results and analysis of the 69-case run: [`results/model_selection/README.md`](results/model_selection/README.md). The `rag` and `hybrid` variants need Qdrant and the embedding models; `catalog` only reads `config/metrics/` (the default catalog, `hive`).
 
 ## Adding cases
 

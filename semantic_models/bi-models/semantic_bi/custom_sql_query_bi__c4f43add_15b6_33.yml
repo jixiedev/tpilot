@@ -1,0 +1,381 @@
+version: 2
+
+models:
+  - name: custom_sql_query_bi__c4f43add_15b6_33
+    description: >
+      Tableau Custom SQL datasource for Product Data /
+      Daily Revenue Summary Tahoe (1) / Custom SQL Query. Daily revenue
+      measures from analytics.daily_rev_tahoe (order-approved LA day ×
+      country), FULL OUTER JOINed to refund GMV from wish.fact_trans_detail
+      attributed by refunded_time and by order_approved_time (order_state = 5).
+      Pre-aggregated at activity_day × country; MetricFlow SUM of measure
+      columns matches Tableau rollups within that grain.
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: Daily Revenue Summary Tahoe (1)
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,192420f1-de29-aa24-4b4d-6da8cfc27dfc,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/daily_revenue_summary_tahoe_1/custom_sql_query_bi__c4f43add_15b6_33.json
+          physical_tables:
+            - analytics.daily_rev_tahoe
+            - wish.fact_trans_detail
+            - wishwms.wms_outbound_order_dump_cn_mongo
+          hive_models:
+            - daily_rev_tahoe
+            - fact_trans_detail
+            - wms_outbound_order_dump_cn_mongo
+        timezone: America/Los_Angeles
+        grain: >
+          One row per activity_day × country after FULL OUTER JOIN of the
+          order-approved revenue rollup and two refund rollups. Revenue
+          measures are null on refund-only days/countries; refund measures
+          are null on revenue-only rows.
+        usage: >
+          Example group-by: metric_time__day (activity_day), country.
+          Pre-aggregated measures: SUM across days within a country matches
+          Tableau SUM on the extract (num_orders / num_transactions are
+          sums of daily distinct counts, not true multi-day distinct).
+          Apply extract windows at query time (see query_time_filters).
+        query_time_filters:
+          - "daily_rev_tahoe.dt >= date_add('month', -9, current_date) (main CTE extract window)"
+          - "fact_trans_detail.dt >= date_add('month', -9, current_date) (hedge/tracking join extract window)"
+          - "order_approved_day / activity_day >= date_add('month', -5, current_date) (base WHERE lookback)"
+          - "date_trunc('month', refund_day) >= current_date - interval '12' month (refunded_time CTE)"
+          - "date_trunc('month', order_day) >= current_date - interval '12' month (order_approved_time refund CTE)"
+        query_time_group_by:
+          - activity_day
+          - country
+        parity_notes:
+          - "Extract lookbacks (-9m dt, -5m order-approved, -12m refunds) left as query-time filters."
+          - "order_state = 5 kept in both refund CTEs (defines refunded population)."
+          - "WMS LEFT JOIN preserved with no selected columns; regexp_extract(tracking_number) replaces json_extract(logistics)."
+          - "Multiple WMS matches per tracking_id can fan out line rows before GROUP BY (same as view.sql)."
+          - "Inner hedge sums (merchant_eat_cost_in_usd_hedge, paid_merchant_usd_hedge) and base commission_revenue/take_rate omitted — not in final view.sql SELECT or catalog fields[]."
+          - "COALESCE(tax_cost, 00) typo in view.sql normalized to COALESCE(tax_cost, 0)."
+          - "select distinct * replaced with explicit line-grain columns from daily_rev_tahoe."
+          - "activity_day is day grain (COALESCE of order-approved / refund / order-approved-refund days in America/Los_Angeles)."
+          - "Pre-aggregated Custom SQL: metrics SUM view columns; do not re-count distinct at query time."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_bi_c4f43add_15b6_33
+    agg_time_dimension: activity_day
+
+    columns:
+      - name: activity_country_id
+        description: >
+          Surrogate primary key activity_day|country for one view-grain row
+          after the FULL OUTER JOINs.
+        entity:
+          type: primary
+          name: activity_country
+          description: >
+            One daily revenue / refund summary row at activity_day × country.
+
+      - name: activity_day
+        description: >
+          Coalesce of order-approved day, refund day, and order-approved
+          refund-attribution day (America/Los_Angeles). Day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: activity_day
+
+      - name: country
+        description: >
+          Coalesce of country_code / shipping_country across the revenue
+          and refund legs.
+        dimension:
+          type: categorical
+          label: country
+
+      - name: num_transactions
+        description: >
+          Pre-aggregated count(distinct transaction_id) at order_approved_day
+          × country_code before the FULL OUTER JOINs.
+
+      - name: num_orders
+        description: >
+          Pre-aggregated count(distinct order_id) at order_approved_day ×
+          country_code before the FULL OUTER JOINs.
+
+      - name: gross_gmv
+        description: >
+          Pre-aggregated sum of price + shipping + tax + flat_rate_shipping
+          before promotions at order_approved_day × country.
+
+      - name: giftcard
+        description: Pre-aggregated sum(giftcard_amount).
+
+      - name: discounts
+        description: Pre-aggregated sum(discount_amount).
+
+      - name: net_gmv
+        description: Pre-aggregated sum(net_amount).
+
+      - name: localized_merchant_eat_cost_amount
+        description: Pre-aggregated sum(localized_merchant_eat_cost_amount).
+
+      - name: paid_merchant_usd
+        description: Pre-aggregated sum(paid_merchant_usd).
+
+      - name: merchant_eat_cost_in_usd
+        description: Pre-aggregated sum(merchant_eat_cost_amount_usd).
+
+      - name: tax_cost
+        description: >
+          Pre-aggregated sum(coalesce(tax_cost,0) + coalesce(tbd_remit_amount,0)).
+
+      - name: merchant_tax_paid_usd
+        description: Pre-aggregated sum(merchant_tax_paid_usd).
+
+      - name: merchant_tax_merch_eat_usd
+        description: Pre-aggregated sum(merchant_tax_merch_eat_usd).
+
+      - name: merchant_tax_merch_eat
+        description: Pre-aggregated sum(localized_merchant_tax_merch_eat).
+
+      - name: orig_full_cost_no_rebate
+        description: Pre-aggregated sum(original_full_cost_no_rebate_usd).
+
+      - name: full_cost_no_rebate
+        description: >
+          Pre-aggregated sum(coalesce(merchant_cost,0) +
+          coalesce(merchant_shipping_cost,0)).
+
+      - name: price_gmv
+        description: Pre-aggregated sum(price_before_promotions).
+
+      - name: shipping_gmv
+        description: Pre-aggregated sum(shipping_before_promotions).
+
+      - name: tax_flat_rate_shipping_gmv
+        description: >
+          Pre-aggregated sum(coalesce(tax_amount,0) +
+          coalesce(flat_rate_shipping,0)).
+
+      - name: merchant_price
+        description: Pre-aggregated sum(merchant_price * quantity).
+
+      - name: merchant_shipping
+        description: Pre-aggregated sum(merchant_shipping * quantity).
+
+      - name: refund_gmv_refunded_time
+        description: >
+          Pre-aggregated sum(refund_amount) for order_state = 5 attributed
+          by refunded_time (America/Los_Angeles day).
+
+      - name: refund_gmv_order_approved_time
+        description: >
+          Pre-aggregated sum(refund_amount) for order_state = 5 attributed
+          by order_approved_time (America/Los_Angeles day).
+
+    metrics:
+      - name: discounts
+        type: simple
+        label: Discounts
+        description: Sum of pre-aggregated discount_amount at the queried grain.
+        agg: sum
+        expr: discounts
+        fill_nulls_with: 0
+
+      - name: giftcard
+        type: simple
+        label: Giftcard
+        description: Sum of pre-aggregated giftcard_amount at the queried grain.
+        agg: sum
+        expr: giftcard
+        fill_nulls_with: 0
+
+      - name: gross_gmv
+        type: simple
+        label: Gross GMV
+        description: Sum of pre-aggregated gross_gmv at the queried grain.
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_in_usd
+        type: simple
+        label: Merchant Eat Cost USD
+        description: >
+          Sum of pre-aggregated merchant_eat_cost_amount_usd at the queried
+          grain.
+        agg: sum
+        expr: merchant_eat_cost_in_usd
+        fill_nulls_with: 0
+
+      - name: merchant_shipping
+        type: simple
+        label: Merchant Shipping
+        description: >
+          Sum of pre-aggregated merchant_shipping * quantity at the queried
+          grain.
+        agg: sum
+        expr: merchant_shipping
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: Sum of pre-aggregated net_amount at the queried grain.
+        agg: sum
+        expr: net_gmv
+        fill_nulls_with: 0
+
+      - name: num_orders
+        type: simple
+        label: Num Orders
+        description: >
+          Sum of pre-aggregated daily count(distinct order_id). Across days
+          = sum of daily distincts, not true multi-day distinct.
+        agg: sum
+        expr: num_orders
+        fill_nulls_with: 0
+
+      - name: num_transactions
+        type: simple
+        label: Num Transactions
+        description: >
+          Sum of pre-aggregated daily count(distinct transaction_id). Across
+          days = sum of daily distincts, not true multi-day distinct.
+        agg: sum
+        expr: num_transactions
+        fill_nulls_with: 0
+
+      - name: paid_merchant_usd
+        type: simple
+        label: Paid Merchant USD
+        description: Sum of pre-aggregated paid_merchant_usd at the queried grain.
+        agg: sum
+        expr: paid_merchant_usd
+        fill_nulls_with: 0
+
+      - name: refund_gmv_order_approved_time
+        type: simple
+        label: Refund Amount Order Approved
+        description: >
+          Sum of pre-aggregated refund_amount attributed by order_approved_time
+          (order_state = 5).
+        agg: sum
+        expr: refund_gmv_order_approved_time
+        fill_nulls_with: 0
+
+      - name: refund_gmv_refunded_time
+        type: simple
+        label: Refund Amount Refund Time
+        description: >
+          Sum of pre-aggregated refund_amount attributed by refunded_time
+          (order_state = 5).
+        agg: sum
+        expr: refund_gmv_refunded_time
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: Tax Cost
+        description: >
+          Sum of pre-aggregated tax_cost + tbd_remit_amount at the queried
+          grain.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0
+
+      - name: tax_flat_rate_shipping_gmv
+        type: simple
+        label: Tax Flat Rate Shipping
+        description: >
+          Sum of pre-aggregated tax_amount + flat_rate_shipping at the
+          queried grain.
+        agg: sum
+        expr: tax_flat_rate_shipping_gmv
+        fill_nulls_with: 0
+
+      - name: full_cost_no_rebate
+        type: simple
+        label: full_cost_no_rebate
+        description: >
+          Sum of pre-aggregated merchant_cost + merchant_shipping_cost at
+          the queried grain.
+        agg: sum
+        expr: full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: localized_merchant_eat_cost_amount
+        type: simple
+        label: localized_merchant_eat_cost_amount
+        description: >
+          Sum of pre-aggregated localized_merchant_eat_cost_amount at the
+          queried grain.
+        agg: sum
+        expr: localized_merchant_eat_cost_amount
+        fill_nulls_with: 0
+
+      - name: merchant_price
+        type: simple
+        label: merchant_price
+        description: >
+          Sum of pre-aggregated merchant_price * quantity at the queried
+          grain.
+        agg: sum
+        expr: merchant_price
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat
+        type: simple
+        label: merchant_tax_merch_eat
+        description: >
+          Sum of pre-aggregated localized_merchant_tax_merch_eat at the
+          queried grain.
+        agg: sum
+        expr: merchant_tax_merch_eat
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat_usd
+        type: simple
+        label: merchant_tax_merch_eat_usd
+        description: >
+          Sum of pre-aggregated merchant_tax_merch_eat_usd at the queried
+          grain.
+        agg: sum
+        expr: merchant_tax_merch_eat_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid_usd
+        type: simple
+        label: merchant_tax_paid_usd
+        description: >
+          Sum of pre-aggregated merchant_tax_paid_usd at the queried grain.
+        agg: sum
+        expr: merchant_tax_paid_usd
+        fill_nulls_with: 0
+
+      - name: orig_full_cost_no_rebate
+        type: simple
+        label: orig_full_cost_no_rebate
+        description: >
+          Sum of pre-aggregated original_full_cost_no_rebate_usd at the
+          queried grain.
+        agg: sum
+        expr: orig_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: price_gmv
+        type: simple
+        label: price_gmv
+        description: >
+          Sum of pre-aggregated price_before_promotions at the queried grain.
+        agg: sum
+        expr: price_gmv
+        fill_nulls_with: 0
+
+      - name: shipping_gmv
+        type: simple
+        label: shipping_gmv
+        description: >
+          Sum of pre-aggregated shipping_before_promotions at the queried
+          grain.
+        agg: sum
+        expr: shipping_gmv
+        fill_nulls_with: 0

@@ -132,7 +132,7 @@ tahoepilot/             the Python package (`python -m tahoepilot`, or the `taho
   server/               AG-UI server for the web UI (app.py), login (auth.py), graphs for `langgraph dev` (graphs.py)
   cli.py                terminal chat
 config/                 all configuration files (mountable as one volume): agents/*.toml, tools.toml, runtime.toml, models.toml, rag.toml, mcp.json, metrics/
-semantic_models/        dbt semantic models <db>/<model>.{yml,sql} (git-sync mount point in k8s)
+semantic_models/        dbt semantic models: hive_models/<db>/ and bi-models/semantic_bi/ (<model>.{yml,sql}; git-sync mount point in k8s)
 evals/                  eval case types, scoring, cases/*.json (`python -m evals`)
 tests/                  unit tests (`python -m pytest`)
 frontend/               Next.js + CopilotKit web UI

@@ -1,5 +1,5 @@
 {
-  "description": "Golden queries: find the table that answers a data question, from its grain, filters and purpose (and not a look-alike table). Warehouse answers directly, without the SQL review gate, as {\"models_selected\": [...], \"proposed_sql\": [...]} (empty lists when it cannot tell). Scores the selected source, that the proposed SQL reads the right table and compiles on Trino (EXPLAIN only, nothing runs), that the table was found, that no gate tool was used, and a 12-call budget.",
+  "description": "Hive golden queries: find the table that answers a data question, from its grain, filters and purpose (and not a look-alike table). Warehouse answers directly, without the SQL review gate, as {\"models_selected\": [...], \"proposed_sql\": [...]} (empty lists when it cannot tell). Scores the selected source, that the proposed SQL reads the right table and compiles on Trino (EXPLAIN only, nothing runs), that the table was found, that no gate tool was used, and a 12-call budget.",
   "models": [
     "MiniMax-M3"
   ],

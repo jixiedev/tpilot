@@ -1,0 +1,323 @@
+version: 2
+
+models:
+  - name: delivered__cec5b852_2ee9_dc
+    description: >
+      Delivered Fact Trans for Tableau Logistics / SEC Logistics Report.
+      Logical view over wish.fact_trans_detail LEFT JOIN wishpost
+      wishpost_order_clean_full_cycle_all (dt = 2022-10-11) on
+      (tracking_id, merchant_id). Line-item grain (transaction_variation_id);
+      Custom SQL group-by (order_quarter, Is_Tracked_Flag) rollups are
+      reproduced via MetricFlow. approx_percentile p50/p90 measures are
+      query-time only.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: SEC Logistics Report
+          view: Delivered Fact Trans
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,adacd6d6-bafb-f99d-e36d-4557d92cce86,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/sec_logistics_report/delivered__cec5b852_2ee9_dc.json
+          physical_tables:
+            - wish.fact_trans_detail
+            - wishpost.wishpost_order_clean_full_cycle_all
+          hive_models:
+            - fact_trans_detail
+            - wishpost_order_clean_full_cycle_all
+        grain: >
+          One row per fact_trans_detail line item (transaction_variation_id)
+          after state NOT IN (0, 4, 10) and the wishpost dt=2022-10-11 LEFT JOIN.
+          Catalog view.sql is one row per (order_quarter, Is_Tracked_Flag);
+          MetricFlow rollup by those dimensions reproduces that grain for
+          count_distinct / average / sum / ratio metrics.
+        usage: >
+          Group by metric_time__quarter (order_quarter) plus is_tracked_flag.
+          Apply fact_dt >= date '2019-12-20' and transaction_date >= date
+          '2020-01-01' as query-time filters for the extract windows.
+          Tableau table calcs Calculation1/Calculation2 (TOTAL share),
+          Agg_paid_shipping weighted re-aggregate, Actual TTD P50/P90
+          (delivery_rate gate), and approx_percentile promised/actual
+          p50/p90 are not MetricFlow metrics — see query_time_params.
+        query_time_filters:
+          - "fact_dt >= date '2019-12-20' (Tableau extract partition bound; not baked into the view)"
+          - "transaction_date >= date '2020-01-01' (released_to_merchant day window; not baked into the view)"
+        query_time_group_by:
+          - order_quarter
+          - is_tracked_flag
+        query_time_params:
+          - name: Calculation1
+            tableau: "SUM([packages]) / TOTAL(SUM([packages]))"
+            note: Table calc / window share; compute client-side from packages.
+          - name: Calculation2
+            tableau: "SUM([Orders]) / TOTAL(SUM([Orders]))"
+            note: Table calc / window share; compute client-side from orders.
+          - name: Agg_paid_shipping
+            tableau: "sum(AVG_Paid_Shipping*Orders)/sum(Orders)"
+            note: >
+              Weighted re-aggregate of pre-averaged Paid Shipping. At this
+              model's line grain, use paid_shipping (average) instead.
+          - name: Actual TTD P50
+            tableau: "IF (delivery_rate) <= 0.5 THEN NULL ELSE (actual_p50_ttd_max) END"
+            note: >
+              Gate on delivery_rate then show actual_p50_ttd_max; both are
+              pre-agg / percentile — compute client-side after querying
+              delivery_rate and approx_percentile(ttd_days_for_percentile, 0.5).
+          - name: Actual TTD P90
+            tableau: "IF (delivery_rate) <= 0.9 THEN NULL ELSE (actual_p90_ttd_max) END"
+            note: >
+              Gate on delivery_rate then show actual_p90_ttd_max; compute
+              client-side after delivery_rate and
+              approx_percentile(ttd_days_for_percentile, 0.9).
+          - name: promised_p50_ttd_max
+            tableau: "approx_percentile(max_shipping_time_shown, 0.5)"
+            note: MetricFlow cannot express approx_percentile; compute over max_shipping_time_shown at query grain.
+          - name: promised_p90_ttd_max
+            tableau: "approx_percentile(max_shipping_time_shown, 0.9)"
+            note: MetricFlow cannot express approx_percentile; compute over max_shipping_time_shown at query grain.
+          - name: actual_p50_ttd_max
+            tableau: "approx_percentile(coalesce(ttd,9999), 0.5)"
+            note: MetricFlow cannot express approx_percentile; compute over ttd_days_for_percentile at query grain.
+          - name: actual_p90_ttd_max
+            tableau: "approx_percentile(coalesce(ttd,9999), 0.9)"
+            note: MetricFlow cannot express approx_percentile; compute over ttd_days_for_percentile at query grain.
+        parity_notes:
+          - "Omitted view.sql GROUP BY; finer line grain for MetricFlow rollup."
+          - "Omitted a.dt >= 2019-12-20 and released_to_merchant day >= 2020-01-01 from SQL (extract windows → query-time)."
+          - "Preserved state NOT IN (0, 4, 10) and wishpost dt = date '2022-10-11' subquery (frozen snapshot from catalog)."
+          - "ontime_orders / mature_orders match view.sql count(CASE...) as sum of line flags (row count, not count distinct)."
+          - "delivery_rate = sum(delivered_line_flag) / count_distinct(m_transaction_id) via ratio metric (matches view.sql numerator/denominator)."
+          - "Paid Shipping is AVG(paid_shipping) at query grain (view.sql AVG_Paid_Shipping), not SUM."
+          - "approx_percentile promised/actual p50/p90 are query-time only (not MetricFlow metrics)."
+          - "Tracked Flag bound_formula is Is_Tracked_Flag (same column); no separate null→'false' transform in this catalog."
+          - "mature_line_flag uses to_unixtime(current_timestamp) at view query time (matches view.sql)."
+          - "ttd_days_for_percentile coalesces null TTD to 9999 to match view.sql approx_percentile input."
+    semantic_model:
+      enabled: true
+      name: delivered_cec5b852_2ee9_dc
+    agg_time_dimension: order_quarter
+
+    columns:
+      - name: transaction_variation_id
+        description: >
+          Surrogate primary key from fact_trans_detail
+          (c_transaction_id|variation_id). One filtered line item per row.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: delivered_fact_trans_line
+          description: One commerce line item row in this Delivered Fact Trans view.
+
+      - name: c_transaction_id
+        description: Commerce transaction identifier (buyer cart / checkout).
+        entity:
+          type: foreign
+          name: commerce_transaction
+
+      - name: m_transaction_id
+        description: Merchant transaction / order identifier.
+        entity:
+          type: foreign
+          name: merchant_transaction
+
+      - name: tracking_id
+        description: Shipping tracking identifier used to join WishPost.
+        entity:
+          type: foreign
+          name: tracking
+
+      - name: merchant_id
+        description: Selling merchant identifier (join key to WishPost).
+        entity:
+          type: foreign
+          name: merchant
+
+      - name: order_quarter
+        description: >
+          Quarter start of cast(from_unixtime(released_to_merchant_time) as date)
+          then date_trunc('quarter', ...). View.sql group-by / agg time key
+          (order_quarter / Tableau Quarter).
+        granularity: quarter
+        dimension:
+          type: time
+          label: Quarter
+
+      - name: transaction_date
+        description: >
+          Release-to-merchant calendar date
+          (cast(from_unixtime(released_to_merchant_time) as date)).
+          Used for query-time >= 2020-01-01 extract window.
+        granularity: day
+        dimension:
+          type: time
+          label: transaction_date
+
+      - name: delivered_ts
+        description: >
+          Delivery calendar date — coalesce(wishpost delivered_ts, fact
+          delivered) cast from unix to date.
+        granularity: day
+        dimension:
+          type: time
+          label: delivered_ts
+
+      - name: is_tracked_flag
+        description: >
+          coalesce(registered_post, registered) from WishPost snapshot row.
+          Tableau Is_Tracked_Flag and Tracked Flag both bind to this column.
+        dimension:
+          type: categorical
+          label: Is_Tracked_Flag
+
+      - name: max_shipping_time_shown
+        description: >
+          Merchant-shown max shipping days; input to promised p50/p90
+          approx_percentile in view.sql.
+        dimension:
+          type: categorical
+          label: max_shipping_time_shown
+
+      - name: ttd_days_for_percentile
+        description: >
+          coalesce((coalesce(wishpost, fact) delivered - released) / 86400,
+          9999). Input to view.sql actual_p50/p90 approx_percentile.
+        dimension:
+          type: categorical
+          label: ttd_days_for_percentile
+
+      - name: ttd_in_days
+        description: >
+          (coalesce(wishpost delivered_ts, fact delivered) -
+          released_to_merchant_time) / 86400 as double (null when undelivered).
+        dimension:
+          type: categorical
+          label: ttd_in_days
+
+      - name: paid_shipping
+        description: >
+          Line-level paid shipping. Average reproduces view.sql
+          AVG_Paid_Shipping at the Custom SQL group-by grain.
+
+      - name: ontime_line_flag
+        description: >
+          1 when coalesce(wishpost, fact) delivered is on time vs promise
+          and m_transaction_id is not null; else 0. Sum reproduces
+          view.sql ontime_orders count(CASE...).
+
+      - name: mature_line_flag
+        description: >
+          1 when released_to_merchant_time + max_shipping_time_shown * 86400
+          <= to_unixtime(current_timestamp) and m_transaction_id is not null;
+          else 0. Sum reproduces view.sql mature_orders count(CASE...).
+
+      - name: delivered_line_flag
+        description: >
+          1 when coalesce(wishpost, fact) delivered is not null; else 0.
+          Sum is the numerator of view.sql delivery_rate.
+
+      - name: delivered_unix
+        description: Raw fact_trans_detail.delivered unix seconds.
+
+      - name: wishpost_delivered_ts
+        description: >
+          Raw wishpost delivered_ts unix seconds from dt=2022-10-11 snapshot.
+
+      - name: released_to_merchant_time
+        description: Raw released_to_merchant_time unix seconds.
+
+      - name: fact_dt
+        description: >
+          fact_trans_detail partition date; for query-time
+          fact_dt >= date '2019-12-20' filter.
+
+    metrics:
+      - name: packages
+        type: simple
+        label: packages
+        description: >
+          Distinct tracking_id count. Matches view.sql
+          count(distinct a.tracking_id) as packages.
+        agg: count_distinct
+        expr: tracking_id
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: >
+          Distinct m_transaction_id count. Matches view.sql
+          count(distinct a.m_transaction_id) as Orders.
+        agg: count_distinct
+        expr: m_transaction_id
+
+      - name: ontime_orders
+        type: simple
+        label: ontime_orders
+        description: >
+          Sum of ontime_line_flag. Matches view.sql
+          count(CASE WHEN coalesce delivered on time THEN m_transaction_id end)
+          (row count, not distinct).
+        agg: sum
+        expr: ontime_line_flag
+
+      - name: mature_orders
+        type: simple
+        label: mature_orders
+        description: >
+          Sum of mature_line_flag. Matches view.sql
+          count(CASE WHEN promise deadline <= now THEN m_transaction_id end)
+          (row count, not distinct).
+        agg: sum
+        expr: mature_line_flag
+
+      - name: delivered_lines
+        type: simple
+        label: delivered_lines
+        description: >
+          Sum of delivered_line_flag. Numerator of view.sql delivery_rate
+          (SUM(CASE WHEN delivered IS NOT NULL THEN 1 ELSE 0 END)).
+        agg: sum
+        expr: delivered_line_flag
+
+      - name: paid_shipping
+        type: simple
+        label: Paid Shipping
+        description: >
+          Average paid_shipping at the queried grain. Matches view.sql
+          AVG(Paid_Shipping) AS AVG_Paid_Shipping.
+        agg: average
+        expr: paid_shipping
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: Row count at the queried grain (Tableau Number of Records = 1).
+        agg: sum
+        expr: "1"
+
+      - name: delivery_rate
+        type: ratio
+        label: Delivery Rate
+        description: >
+          delivered_lines / Orders. Matches view.sql delivery_rate
+          (sum delivered flags / count distinct m_transaction_id).
+          Also covers catalog field delivery_rate.
+        numerator: delivered_lines
+        denominator: orders
+
+      - name: ontime_ratio
+        type: ratio
+        label: Ontime Ratio
+        description: >
+          ontime_orders / Orders. Matches Tableau Ontime Ratio
+          ([ontime_orders]/[Orders]).
+        numerator: ontime_orders
+        denominator: orders
+
+      - name: mature_ratio
+        type: ratio
+        label: Mature Ratio
+        description: >
+          mature_orders / Orders. Matches Tableau Mature Ratio
+          ([mature_orders]/[Orders]).
+        numerator: mature_orders
+        denominator: orders

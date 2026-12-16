@@ -1,0 +1,264 @@
+version: 2
+
+models:
+  - name: custom_sql_query_personal_pricing_pn_l__45eadc06_f5b6_b3
+    description: >
+      Personal-pricing P&L Custom SQL for Data Science and Engineering /
+      Incentives. Joins personal-price applications to transaction
+      variations and refunds; maps source_type codes to program labels.
+      Keeps (transaction_id, dt, source_type) grain so MetricFlow can
+      reproduce catalog (source_type, dt) measures via count_distinct /
+      sum + group-by.
+    config:
+      meta:
+        tableau:
+          project: Data Science and Engineering
+          workbook: Incentives
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,0ec62086-efc5-9570-24f6-0a4989592db6,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/data_science_and_engineering/incentives/custom_sql_query_personal_pricing_pn_l__45eadc06_f5b6_b3.json
+          physical_tables:
+            - core_data.fct_refund
+            - core_data.fct_transaction_variations
+            - sweeper.commerce_transaction_personal_price_info
+          hive_models:
+            - fct_refund
+            - fct_transaction_variations
+            - commerce_transaction_personal_price_info
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (transaction_id, dt, source_type) after joining
+          personal-price discounts to fct_transaction_variations and
+          attaching transaction-level refunds. Catalog view.sql is one
+          row per (source_type, dt); MetricFlow rollup by those
+          dimensions reproduces that grain.
+        usage: >
+          Example group-by: metric_time / dt, source_type. Apply extract
+          windows as query-time filters (see query_time_filters). Ratio
+          metrics pct_adjusted_revenue_* recompute from their simple
+          numerators/denominators at the queried grain. Fee rates in
+          adjusted revenue are fixed: no-ads 4.9% of GMV
+          (0.02+0.026+0.003), ads 21.4% (adds 0.165).
+        query_time_filters:
+          - "dt >= date '2022-05-01' (catalog extract start on personal_price and fct_refund; not baked into the view)"
+          - "dt < current_date (catalog used string literal 'current_date' on those tables; treat as rolling end; not baked into the view)"
+        query_time_group_by:
+          - source_type
+          - dt
+        parity_notes:
+          - >
+            Finer grain than catalog GROUP BY source_type, dt so
+            MetricFlow can COUNT(DISTINCT transaction_id) / SUM measures;
+            group by source_type and dt for sheet parity.
+          - >
+            Omitted extract windows dt >= '2022-05-01' and
+            dt < 'current_date' as query-time filters (catalog applied
+            them only on personal_price and fct_refund, not on
+            fct_transaction_variations).
+          - >
+            Preserved source_type CASE branch order and LIKE '%N%'
+            patterns exactly (including first-match on '%1%' before
+            '%10%'…'%43%', and typo LIVE_PREODER_DEPOSIT).
+          - >
+            Refunds aggregated to transaction_id only (sum across refund
+            partition days) before LEFT JOIN to avoid one-to-many fan-out
+            from catalog's GROUP BY (transaction_id, dt) + join on
+            transaction_id alone.
+          - >
+            INNER JOIN discount → txn on (transaction_id, variation_id);
+            LEFT JOIN refund on transaction_id only — same as view.sql.
+          - >
+            Adjusted revenue row expr then SUM equals
+            SUM(raw_revenue) - SUM(coalesce(refund,0)) - rate*SUM(gmv).
+          - >
+            pct_adjusted_revenue_* are ratio metrics
+            (adjusted / gmv_after_discount), not SUM of precomputed
+            ratios — matches view.sql aggregate ratio.
+          - >
+            A transaction with multiple mapped source_types gets the
+            full refund_amount on each source_type row (same as catalog
+            join-then-group). Cross-source_type totals can double-count
+            refunds.
+          - >
+            agg_time_dimension dt is payment-received partition date from
+            fct_transaction_variations (America/Los_Angeles), not
+            personal_price UTC ingest dt.
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_personal_pricing_pn_l_45eadc06_f5b6_b3
+    agg_time_dimension: dt
+    primary_entity: personal_pricing_pn_l_txn
+
+    columns:
+      - name: transaction_id
+        description: >
+          Commerce transaction identifier. COUNT(DISTINCT) key for
+          num_transaction (view.sql COUNT(DISTINCT t_txn.transaction_id)).
+        entity:
+          type: foreign
+          name: transaction
+          description: >
+            Distinct key for num_transaction at the queried grain.
+
+      - name: source_type
+        description: >
+          Personal-price program label from view.sql CASE on
+          commerce_transaction_personal_price_info.source_type JSON
+          array string (LIKE '%N%' first-match). Tableau field
+          source_type.
+        dimension:
+          type: categorical
+          label: source_type
+
+      - name: dt
+        description: >
+          Payment-received partition date from
+          fct_transaction_variations (America/Los_Angeles). Day grain.
+          Tableau field dt.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+
+      - name: quantity
+        description: >
+          Sum of fct_transaction_variations.quantity at
+          (transaction_id, dt, source_type) after discount join.
+          Input to quantity metric.
+
+      - name: gmv_after_discount
+        description: >
+          Sum of gmv_variation at (transaction_id, dt, source_type).
+          Catalog gmv_after_discount / view.sql SUM(gmv).
+
+      - name: gross_gmv
+        description: >
+          gmv + discount_amount at txn grain. Catalog gross_gmv /
+          view.sql SUM(gmv+discount_amount).
+
+      - name: raw_revenue
+        description: >
+          Sum of raw_revenue_variation at txn grain. Catalog
+          raw_revenue.
+
+      - name: discount_amount
+        description: >
+          Sum of MAX(discounted_price_amount) from personal-price rows
+          joined on (transaction_id, variation_id). Catalog
+          discount_amount.
+
+      - name: refund_amount
+        description: >
+          Transaction-level SUM(refunded_amount) from fct_refund
+          (coalesced to 0 when no refund). Used in adjusted revenue;
+          not a catalog measure by itself.
+
+      - name: adjusted_revenue_after_refund_no_ads
+        description: >
+          raw_revenue - coalesce(refund_amount,0) -
+          gmv*(0.02+0.026+0.003). Sum matches view.sql adjusted
+          revenue without ads fee.
+
+      - name: adjusted_revenue_after_refund_ads
+        description: >
+          raw_revenue - coalesce(refund_amount,0) -
+          gmv*(0.02+0.026+0.003+0.165). Sum matches view.sql adjusted
+          revenue with ads fee.
+
+    metrics:
+      - name: num_transaction
+        type: simple
+        label: num_transaction
+        description: >
+          Distinct commerce transactions at the queried grain
+          (view.sql COUNT(DISTINCT t_txn.transaction_id)).
+        agg: count_distinct
+        expr: transaction_id
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of line quantity after discount join
+          (view.sql SUM(quantity)).
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: gross_gmv
+        type: simple
+        label: gross_gmv
+        description: >
+          Sum of gmv + discount_amount
+          (view.sql SUM(gmv+discount_amount)).
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: gmv_after_discount
+        type: simple
+        label: gmv_after_discount
+        description: >
+          Sum of gmv_variation after discount join
+          (view.sql SUM(gmv)).
+        agg: sum
+        expr: gmv_after_discount
+        fill_nulls_with: 0
+
+      - name: raw_revenue
+        type: simple
+        label: raw_revenue
+        description: >
+          Sum of raw_revenue_variation
+          (view.sql SUM(raw_revenue)).
+        agg: sum
+        expr: raw_revenue
+        fill_nulls_with: 0
+
+      - name: discount_amount
+        type: simple
+        label: discount_amount
+        description: >
+          Sum of personal-price discount amounts
+          (view.sql SUM(discount_amount)).
+        agg: sum
+        expr: discount_amount
+        fill_nulls_with: 0
+
+      - name: adjusted_revenue_after_refund_no_ads
+        type: simple
+        label: adjusted_revenue_after_refund_no_ads
+        description: >
+          SUM(raw_revenue) - SUM(coalesce(refund,0)) -
+          SUM(gmv)*(0.02+0.026+0.003). Fee stack excludes ads (0.165).
+        agg: sum
+        expr: adjusted_revenue_after_refund_no_ads
+        fill_nulls_with: 0
+
+      - name: adjusted_revenue_after_refund_ads
+        type: simple
+        label: adjusted_revenue_after_refund_ads
+        description: >
+          SUM(raw_revenue) - SUM(coalesce(refund,0)) -
+          SUM(gmv)*(0.02+0.026+0.003+0.165). Fee stack includes ads.
+        agg: sum
+        expr: adjusted_revenue_after_refund_ads
+        fill_nulls_with: 0
+
+      - name: pct_adjusted_revenue_no_ads
+        type: ratio
+        label: pct_adjusted_revenue_no_ads
+        description: >
+          adjusted_revenue_after_refund_no_ads / gmv_after_discount
+          (view.sql aggregate ratio).
+        numerator: adjusted_revenue_after_refund_no_ads
+        denominator: gmv_after_discount
+
+      - name: pct_adjusted_revenue_ads
+        type: ratio
+        label: pct_adjusted_revenue_ads
+        description: >
+          adjusted_revenue_after_refund_ads / gmv_after_discount
+          (view.sql aggregate ratio).
+        numerator: adjusted_revenue_after_refund_ads
+        denominator: gmv_after_discount

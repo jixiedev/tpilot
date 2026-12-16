@@ -1,0 +1,318 @@
+version: 2
+
+models:
+  - name: impressions_gmv__d2f151b8_ca85_e3
+    description: >
+      Tableau Custom SQL datasource for WishX Business Development /
+      Daily Stats - BD - V2 / Custom SQL Query (impressions × GMV).
+      Daily feed impressions (merchant-days with >= 500 feed impressions)
+      LEFT JOINed to dim_all_merchants, merchant_authorization ERPs,
+      merchant_signup_source_table, and fact_trans_detail daily stats.
+      Non-CN merchants only. Pre-aggregated feed_impressions /
+      prods_w_imps / gmv / refunds / unique buyers/products match the
+      catalog view.sql; MetricFlow rolls them up via group-by
+      (sum-of-slice distincts for unique buyers/products / prods_w_imps).
+      date_time_stamp is cast(impressions.dt as date).
+    config:
+      meta:
+        tableau:
+          project: WishX Business Development
+          workbook: Daily Stats - BD - V2
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,a5cba523-544f-b835-0715-cdcb7b6d0a63,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/wishx_business_development/daily_stats_bd_v2/impressions_gmv__d2f151b8_ca85_e3.json
+          physical_tables:
+            - analytics.merchant_signup_source_table
+            - sweeper.impressions_by_day
+            - wish.dim_all_merchants
+            - wish.dim_all_products
+            - wish.fact_trans_detail
+            - wish.merchant_authorization
+          hive_models:
+            - merchant_signup_source_table
+            - impressions_by_day
+            - wish__dim_all_merchants
+            - dim_all_products
+            - fact_trans_detail
+            - wish__merchant_authorization
+        grain: >
+          One row per non-CN merchant × date_time_stamp after impressions
+          (HAVING feed_impressions >= 500) LEFT JOIN merchant dims /
+          signup / ERPs LEFT JOIN daily txn stats. Impression merchant-days
+          with no matching approved transactions keep NULL txn measure
+          columns. Outer WHERE on dam country drops unmatched merchants
+          (NULL coalesce) and CN merchants.
+        usage: >
+          Example group-by: metric_time__day (date_time_stamp), merchant_id,
+          bd_rep, country, merchant_country, suspected_country,
+          signup_source, erps, is_cn_merchant. Apply extract windows at
+          query time: date_time_stamp >= date '2022-04-01' (stand-in for
+          impressions unix/time/dt and transaction order_time/dt bounds
+          from 1622489461 / 2022-04-01). unique_buyers / unique_prods_sold
+          / prods_w_imps are pre-aggregated COUNT DISTINCT at the view
+          grain — summing across days is sum-of-slice distincts, not
+          global distinct.
+        query_time_filters:
+          - "date_time_stamp >= date '2022-04-01' (catalog impressions: date_time_stamp unix >= 1622489461 AND time >= 1622489461 AND dt >= '2022-04-01')"
+          - "date_time_stamp >= date '2022-04-01' (catalog transactions: order_time >= 1622489461 AND dt >= '2022-04-01')"
+        query_time_group_by:
+          - "Stat Dt / Date Granularity parameter → truncate date_time_stamp to day|week|month|quarter|year at query time"
+          - "Metric Displayed / Impression Metric parameter → pick feed_impressions | net_rpm"
+          - bd_rep
+          - country
+          - merchant_id
+          - merchant_name
+          - signup_source
+          - erps
+        unbound_fields:
+          - >
+            Stat Dt (CASE [Date Granularity] DATETRUNC on date_time_stamp)
+            — Tableau parameter; truncate metric_time / date_time_stamp at
+            query time (day|week|month|quarter|year).
+          - >
+            Metric Displayed (CASE [Impression Metric] WHEN 'Total
+            Impressions' THEN SUM(feed_impressions) WHEN 'Net RPM' THEN
+            Net RPM) — query-time metric picker; choose feed_impressions
+            or net_rpm.
+        parity_notes:
+          - "Extract windows on impressions (unix date_time_stamp/time/dt) and transactions (order_time/dt) left as query-time; filter metric_time/date_time_stamp >= 2022-04-01."
+          - "Baked-in: HAVING SUM(feed_impressions) >= 500; COALESCE(suspected_country, merchant_country) != 'CN'; LTD false/null; order_state NOT IN (0,4,10); order_approved_time IS NOT NULL."
+          - "date_time_stamp = cast(impressions.dt as date) per view.sql (Hive partition day), not from_unixtime(impressions.date_time_stamp) PT midnight."
+          - "merchant_id on impressions comes from dim_all_products (cid = _id); products missing from the dim yield NULL merchant_id and are dropped by the outer CN/WHERE on dam."
+          - "wish.merchant_authorization → ref wish__merchant_authorization; erps exposed as array_join(array_agg(partner_name), ',') varchar for MetricFlow."
+          - "imp LEFT JOIN dam/ma/ms/stat preserved; WHERE on dam country turns unmatched merchants into filtered-out rows (same as view.sql)."
+          - "orders / refunded_orders computed in the txn subquery (parity with view.sql) but not selected in the outer SELECT — omitted here to match exposed columns."
+          - "unique_buyers / unique_prods_sold / prods_w_imps are SUM of pre-aggregated COUNT DISTINCT — rollup ≠ global distinct."
+          - "Stat Dt / Metric Displayed are query-time only (Tableau parameters)."
+          - "Country = COALESCE(suspected_country, merchant_country) (Tableau IFNULL)."
+    semantic_model:
+      enabled: true
+      name: impressions_gmv_d2f151b8_ca85_e3
+    agg_time_dimension: date_time_stamp
+
+    columns:
+      - name: impressions_gmv_id
+        description: >
+          Surrogate key merchant_id|date_time_stamp (empty-string
+          coalesced). Identifies one view-grain row.
+        entity:
+          type: primary
+          name: impressions_gmv
+          description: >
+            One BD impressions×GMV row at merchant × partition-day
+            (nullable txn measures when no matching orders).
+
+      - name: merchant_id
+        description: Wish merchant ObjectId from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: Merchant ID
+
+      - name: merchant_name
+        description: Merchant display name.
+        dimension:
+          type: categorical
+          label: Merchant Name
+
+      - name: merchant_country
+        description: Merchant country code from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: Merchant Country
+
+      - name: suspected_country
+        description: Suspected country code from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: suspected_country
+
+      - name: bd_rep
+        description: Business-development representative.
+        dimension:
+          type: categorical
+          label: BD Rep
+
+      - name: is_cn_merchant
+        description: CN-merchant flag from dim_all_merchants (view filters non-CN).
+        dimension:
+          type: categorical
+          label: Is CN Merchant
+
+      - name: signup_source
+        description: Signup source from analytics.merchant_signup_source_table.
+        dimension:
+          type: categorical
+          label: Signup Source
+
+      - name: erps
+        description: >
+          Comma-joined ERP partner_name list from
+          wish.merchant_authorization (array_agg → array_join).
+        dimension:
+          type: categorical
+          label: ERPs
+
+      - name: country
+        description: >
+          COALESCE(suspected_country, merchant_country) — Tableau Country
+          (IFNULL).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: date_time_stamp
+        description: >
+          Day from cast(impressions_by_day.dt as date). Default metric
+          time; day grain (partition day per view.sql).
+        granularity: day
+        dimension:
+          type: time
+          label: Stat Date
+
+      - name: feed_impressions
+        description: >
+          Sum of feed_impressions at merchant × day (post HAVING >= 500).
+
+      - name: prods_w_imps
+        description: >
+          Pre-aggregated COUNT DISTINCT cid (products with impressions)
+          at merchant × day.
+
+      - name: gmv
+        description: Sum of paid_amount from approved non-LTD transactions.
+
+      - name: refunds
+        description: Sum of refund_amount from approved non-LTD transactions.
+
+      - name: refunds_excluding_fraud_uc
+        description: >
+          Sum of refund_amount where refund_reason_category NOT IN
+          (4, 17, 28).
+
+      - name: quantity_sold
+        description: Sum of quantity sold from approved non-LTD transactions.
+
+      - name: unique_buyers
+        description: >
+          Pre-aggregated COUNT DISTINCT user_id at merchant × order_date.
+
+      - name: unique_prods_sold
+        description: >
+          Pre-aggregated COUNT DISTINCT product_id at merchant ×
+          order_date.
+
+    metrics:
+      - name: feed_impressions
+        type: simple
+        label: Feed Impressions
+        description: Sum of daily feed impression counts (merchant-days with >= 500).
+        agg: sum
+        expr: feed_impressions
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of paid_amount (approved, non-LTD, non-cancelled states).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: refunds
+        type: simple
+        label: Refunds
+        description: Sum of refund_amount.
+        agg: sum
+        expr: refunds
+        fill_nulls_with: 0
+
+      - name: refunds_excluding_fraud_uc
+        type: simple
+        label: refunds_excluding_fraud_uc
+        description: >
+          Sum of refund_amount excluding refund_reason_category in
+          (4, 17, 28).
+        agg: sum
+        expr: refunds_excluding_fraud_uc
+        fill_nulls_with: 0
+
+      - name: quantity_sold
+        type: simple
+        label: quantity_sold
+        description: Sum of quantity sold.
+        agg: sum
+        expr: quantity_sold
+        fill_nulls_with: 0
+
+      - name: products_w_impressions
+        type: simple
+        label: Products w Impressions
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT cid at view grain.
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: prods_w_imps
+        fill_nulls_with: 0
+
+      - name: unique_buyers
+        type: simple
+        label: unique_buyers
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT user_id at view grain.
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: unique_buyers
+        fill_nulls_with: 0
+
+      - name: unique_prods_sold
+        type: simple
+        label: unique_prods_sold
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT product_id at view grain.
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: unique_prods_sold
+        fill_nulls_with: 0
+
+      - name: merchants_w_impressions
+        type: simple
+        label: Merchants W Impressions
+        description: COUNT DISTINCT merchant_id.
+        agg: count_distinct
+        expr: merchant_id
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: Row count at the queried grain (Tableau measure 1).
+        agg: sum
+        expr: "1"
+
+      - name: net_gmv
+        type: derived
+        label: Net GMV
+        description: SUM(gmv) - SUM(IFNULL(refunds, 0)).
+        expr: "gmv - refunds"
+        input_metrics:
+          - name: gmv
+          - name: refunds
+
+      - name: gross_rpm
+        type: derived
+        label: Gross RPM
+        description: SUM(gmv) / (SUM(feed_impressions) / 1000).
+        expr: "gmv * 1000.0 / nullif(feed_impressions, 0)"
+        input_metrics:
+          - name: gmv
+          - name: feed_impressions
+
+      - name: net_rpm
+        type: derived
+        label: Net RPM
+        description: >
+          (SUM(gmv) - SUM(IFNULL(refunds, 0))) /
+          (SUM(feed_impressions) / 1000).
+        expr: "net_gmv * 1000.0 / nullif(feed_impressions, 0)"
+        input_metrics:
+          - name: net_gmv
+          - name: feed_impressions

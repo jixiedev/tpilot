@@ -1,0 +1,272 @@
+version: 2
+
+models:
+  - name: custom_sql_query_weekly__3c82f96d_7651_5e
+    description: >
+      Campaign WBR Dash weekly Custom SQL logical view. Grain is one row per
+      week_start × type × category × country × device_type ×
+      user_lifecycle_stage (region from dim_region_country). Combines weekly
+      unique-user reach (growth_en_wbr_weekly_062822_new) with 24h-attribution
+      engagement and GMV from campaign_main_dashboard via INNER join on the
+      grain keys, then LEFT JOIN mega_region.
+    config:
+      meta:
+        tableau:
+          project: Campaigns
+          workbook: Campaign WBR Dash
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,c7e497b5-efd5-fd93-fc1b-75dada73a99a,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/campaigns/campaign_wbr_dash/custom_sql_query_weekly__3c82f96d_7651_5e.json
+          physical_tables:
+            - campaigns_pt.campaign_main_dashboard
+            - sweeper_dev.dim_region_country
+            - sweeper_dev_pt.growth_en_wbr_weekly_062822_new
+          hive_models:
+            - campaign_main_dashboard
+            - sweeper_dev__dim_region_country
+            - growth_en_wbr_weekly_062822_new
+        usage: >
+          Group by metric_time__week (week_start), type, category, country,
+          device_type, user_lifecycle_stage, region to match Custom SQL grain.
+          Apply query-time filter metric_time / week_start (and Hive sent_date
+          / dt) >= 2022-05-16 to match the Tableau extract window. users is
+          pre-aggregated distinct reach — summing across type / category /
+          device_type / lifecycle double-counts people.
+        query_time_filters:
+          - "sent_date >= '2022-05-16' AND dt >= '2022-05-16' (Tableau extract; omitted from view SQL)"
+        query_time_group_by:
+          - week_start
+          - type
+          - category
+          - country
+          - device_type
+          - user_lifecycle_stage
+          - region
+        parity_notes:
+          - >
+            Kept 24h attribution filter attribution_date = sent_date + 1 day
+            as view definition (statistical object).
+          - >
+            Omitted extract window sent_date/dt >= '2022-05-16' as query-time
+            filter on metric_time / week_start.
+          - >
+            Column aliased week_start (granularity: week) instead of week —
+            MetricFlow reserves grain names; label remains Week.
+          - >
+            Replaced comma INNER joins with explicit INNER JOIN (same keys /
+            cardinality as view.sql users × engagement × gmv).
+          - >
+            Omitted ORDER BY (presentation-only).
+          - >
+            category CASE matches view.sql (Transactional vs else Marketing)
+            — does not use Hive message_category_wbr which also maps Wish
+            Experience Survey to Transactional.
+          - >
+            open_rate / ctr columns are pre-computed ratios at view grain;
+            semantic metrics open_rate and ctr are type:ratio over additive
+            sums so MetricFlow rollups stay correct. Catalog fields CTR and
+            ctr share metric ctr.
+          - >
+            Attributed GMV per 1k Sent is type:derived
+            (attributed_gmv * 1000 / sents) matching
+            SUM(attributed_gmv)/(SUM(sents)/1000).
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_weekly_3c82f96d_7651_5e
+    agg_time_dimension: week_start
+    primary_entity: campaign_wbr_weekly_row
+
+    columns:
+      - name: week_start
+        description: >
+          Week-start calendar date: date(dt) from the weekly user-reach table,
+          or date_trunc('week', sent_date) on engagement/GMV. True grain is
+          week (not day).
+        granularity: week
+        dimension:
+          type: time
+          label: Week
+          is_partition: true
+
+      - name: type
+        description: Channel code — email or notification (push).
+        dimension:
+          type: categorical
+          label: Type
+
+      - name: category
+        description: >
+          Transactional vs Marketing. From growth weekly users.category, or
+          CASE message_category = 'Transactional' ELSE 'Marketing' on
+          campaign_main_dashboard.
+        dimension:
+          type: categorical
+          label: Category
+
+      - name: country
+        description: ISO country code (plus Unknown) at the join grain.
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: device_type
+        description: Device / client label (iosapp, androidapp, web, etc.).
+        dimension:
+          type: categorical
+          label: Device Type
+
+      - name: user_lifecycle_stage
+        description: User lifecycle at send — New, Retained, Resurrected, Inactive.
+        dimension:
+          type: categorical
+          label: User Lifecycle Stage
+
+      - name: region
+        description: >
+          mega_region from sweeper_dev.dim_region_country LEFT JOINed on
+          country = country_code (null when unmatched).
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: sents
+        description: Sum of sends at week × grain (24h attribution rows).
+
+      - name: opens
+        description: Sum of opens at week × grain (24h attribution rows).
+
+      - name: open_rate
+        description: >
+          Pre-computed opens/sents at view grain. Prefer the open_rate ratio
+          metric for rollups.
+
+      - name: clicks
+        description: Sum of clicks at week × grain (24h attribution rows).
+
+      - name: ctr
+        description: >
+          Pre-computed clicks/sents at view grain. Prefer the ctr ratio
+          metric for rollups.
+
+      - name: uninstalls
+        description: Sum of uninstalls at week × grain (24h attribution).
+
+      - name: unsubscribes
+        description: Sum of unsubscribes at week × grain (24h attribution).
+
+      - name: users
+        description: >
+          Pre-aggregated distinct users reached (weekly user-reach table).
+          Summing across slice keys is sum-of-slice distincts, not global
+          distinct.
+
+      - name: attributed_gmv
+        description: Sum of attributed GMV at week × grain (24h attribution).
+
+      - name: attributed_transactions
+        description: >
+          Sum of attributed transactions (campaign_main_dashboard.transactions)
+          at week × grain (24h attribution).
+
+    metrics:
+      - name: attributed_gmv
+        type: simple
+        label: attributed_gmv
+        description: Sum of attributed GMV at the queried grain.
+        agg: sum
+        expr: attributed_gmv
+        fill_nulls_with: 0
+
+      - name: attributed_transactions
+        type: simple
+        label: attributed_transactions
+        description: Sum of attributed transaction counts at the queried grain.
+        agg: sum
+        expr: attributed_transactions
+        fill_nulls_with: 0
+
+      - name: clicks
+        type: simple
+        label: clicks
+        description: Sum of clicks at the queried grain.
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: opens
+        type: simple
+        label: opens
+        description: Sum of opens at the queried grain.
+        agg: sum
+        expr: opens
+        fill_nulls_with: 0
+
+      - name: sents
+        type: simple
+        label: sents
+        description: Sum of sends at the queried grain.
+        agg: sum
+        expr: sents
+        fill_nulls_with: 0
+
+      - name: uninstalls
+        type: simple
+        label: uninstalls
+        description: Sum of uninstalls at the queried grain.
+        agg: sum
+        expr: uninstalls
+        fill_nulls_with: 0
+
+      - name: unsubscribes
+        type: simple
+        label: unsubscribes
+        description: Sum of unsubscribes at the queried grain.
+        agg: sum
+        expr: unsubscribes
+        fill_nulls_with: 0
+
+      - name: users
+        type: simple
+        label: users
+        description: >
+          Sum of pre-aggregated distinct-user reach. Not globally distinct
+          when rolled up across slice keys.
+        agg: sum
+        expr: users
+        fill_nulls_with: 0
+
+      - name: open_rate
+        type: ratio
+        label: open_rate
+        description: >
+          SUM(opens)/SUM(sents). Recomputes the view open_rate column via
+          additive rollup (catalog open_rate / engagement CTE).
+        numerator: opens
+        denominator: sents
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: >
+          SUM(clicks)/SUM(sents). Serves catalog CTR and ctr fields; matches
+          the view ctr column when queried at native grain.
+        numerator: clicks
+        denominator: sents
+
+      - name: sent_per_user
+        type: ratio
+        label: Sent per User
+        description: SUM(sents) / SUM(users).
+        numerator: sents
+        denominator: users
+
+      - name: attributed_gmv_per_1k_sent
+        type: derived
+        label: Attributed GMV per 1k Sent
+        description: >
+          SUM(attributed_gmv) / (SUM(sents) / 1000) ≡ attributed_gmv * 1000 /
+          sents.
+        expr: attributed_gmv * 1000.0 / nullif(sents, 0)
+        input_metrics:
+          - name: attributed_gmv
+          - name: sents

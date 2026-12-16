@@ -1,0 +1,294 @@
+version: 2
+
+models:
+  - name: daily_overall_metrics_core_data__7d372483_406b_91
+    description: >
+      MFP Summary Statistics daily overall metrics logical view (Tableau
+      Custom SQL Query). Grain is one row per calendar day (dt) with
+      pre-aggregated DAU funnel, GMV, ATV, CTR, A2C rate, conversion rate,
+      and fraud-excluded GMV. Catalog extract window dt >= '2023-01-01'
+      is query-time only.
+    config:
+      meta:
+        tableau:
+          project: Pricing
+          workbook: MFP Summary Statistics
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,1a516a1e-28df-bffc-879b-aab95f5977f6,PROD)
+          catalog: semantic_layer/prompts/src/tableau/pricing/mfp_summary_statistics/daily_overall_metrics_core_data__7d372483_406b_91.json
+          physical_tables:
+            - core_data.fct_dau
+            - core_data.fct_transaction_variations
+            - wish.daily_commerce_product_metrics
+            - wish.fact_trans_detail
+          hive_models:
+            - fct_dau
+            - fct_transaction_variations
+            - daily_commerce_product_metrics
+            - fact_trans_detail
+        usage: >
+          Filter metric_time / dt first for partition pruning. Example
+          group-by dimensions from this catalog: dt, month_of_year
+          (label month), week_of_year (label week), weekday_name
+          (label weekday), month1 (label Month1), week_category (label
+          Week Category). Apply workbook lookback (e.g. dt >= 2023-01-01)
+          at query time. Pre-aggregated daily grain — sum(dau) /
+          sum(daily_buyers) across days is sum-of-daily-distincts, not
+          global distinct. Prefer ratio metrics (a2c_rate,
+          conversion_rate, ctr, atv) over summing precomputed rate
+          columns when rolling up multiple days.
+        parity_notes: >
+          Catalog bound_formulas for Month1 / Week Category substitute
+          (dt) where Tableau formulas use [week]; implemented with
+          week(dt) per formula. week_of_year uses Trino ISO week
+          (Monday-start); Tableau DATEPART('week') may differ by week
+          start / fiscal settings. Catalog marks Week Category as
+          role=measure but it is a categorical label — modeled as a
+          dimension. Week Category (copy) shares week_category.
+          dt >= '2023-01-01' from view.sql is not baked in (query-time).
+          txn_gmv state IN (1,3,5) and refund_reason_category fraud
+          exclusions are kept as view-definition filters. Precomputed
+          atv uses round(gmv/transactions, 2) at daily grain; ratio
+          metric atv is unrounded for multi-day rollups. LEFT JOIN
+          order matches view.sql (transaction spine). ORDER BY omitted
+          (views unordered).
+    semantic_model:
+      enabled: true
+      name: daily_overall_metrics_core_data_7d372483_406b_91
+    agg_time_dimension: dt
+    primary_entity: daily_overall_metrics_row
+
+    columns:
+      - name: dt
+        description: >
+          Calendar / partition day for the daily overall metrics row
+          (date). Shared join key across the four daily CTE rollups.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: week_of_year
+        description: >
+          Trino week(dt) / ISO week-of-year number. Maps Tableau week
+          (DATEPART week). Not named `week` (MetricFlow reserved grain).
+        dimension:
+          type: categorical
+          label: week
+
+      - name: month_of_year
+        description: >
+          Calendar month number 1–12 from month(dt). Maps Tableau month
+          (DATEPART month). Not named `month` (MetricFlow reserved grain).
+        dimension:
+          type: categorical
+          label: month
+
+      - name: weekday_name
+        description: >
+          Weekday English name from date_format(dt, '%W'). Maps Tableau
+          weekday (DATENAME weekday).
+        dimension:
+          type: categorical
+          label: weekday
+
+      - name: month1
+        description: >
+          Q1 month bucket from week_of_year: weeks ≤5 January, 6–9
+          February, 10–13 March; else NULL.
+        dimension:
+          type: categorical
+          label: Month1
+
+      - name: week_category
+        description: >
+          Week bucket: Last week (5/9/13), Second to Last week (4/8/12),
+          else Other. Serves Week Category and Week Category (copy).
+        dimension:
+          type: categorical
+          label: Week Category
+
+      - name: ctr
+        description: >
+          Precomputed daily CTR = sum(product_views) / sum(impressions).
+          Prefer ratio metric ctr for multi-day rollups.
+
+      - name: dau
+        description: >
+          Daily distinct active users from fct_dau. Pre-aggregated COUNT
+          DISTINCT — sum across days is sum-of-daily-distincts.
+
+      - name: a2c_rate
+        description: >
+          Precomputed daily A2C rate = daily_a2c_users / dau. Prefer
+          ratio metric a2c_rate for multi-day rollups.
+
+      - name: conversion_rate
+        description: >
+          Precomputed daily conversion = daily_buyers / dau. Prefer
+          ratio metric conversion_rate for multi-day rollups.
+
+      - name: atv
+        description: >
+          Precomputed daily average transaction value =
+          round(gmv / transactions, 2). Prefer ratio metric atv for
+          multi-day rollups (unrounded).
+
+      - name: gmv
+        description: >
+          Daily rounded sum of gmv_variation from
+          fct_transaction_variations.
+
+      - name: gmv_excl_fraud
+        description: >
+          Daily sum of fact_trans_detail.gmv for state in (1,3,5) with
+          fraud refund_reason_category values excluded (or NULL).
+
+      - name: daily_buyers
+        description: >
+          Daily distinct purchasing users from
+          fct_transaction_variations. Component for conversion_rate.
+
+      - name: transactions
+        description: >
+          Daily distinct transaction_id count. Component for atv.
+
+      - name: daily_a2c_users
+        description: >
+          Daily distinct users with num_a2c_actions > 0. Component for
+          a2c_rate.
+
+      - name: daily_click_users
+        description: >
+          Daily distinct users with num_clicks > 0 (from funnel CTE;
+          not a catalog measure).
+
+      - name: product_views
+        description: >
+          Daily sum of product_views. Component for ctr.
+
+      - name: impressions
+        description: >
+          Daily sum of impressions. Component for ctr.
+
+    metrics:
+      - name: dau
+        type: simple
+        label: dau
+        description: >
+          Sum of daily distinct active-user counts. Overcounts users
+          active on multiple days when rolled up.
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of daily rounded GMV (sum of gmv_variation at day grain).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: gmv_excl_fraud
+        type: simple
+        label: gmv_excl_fraud
+        description: >
+          Sum of daily fraud-excluded GMV from fact_trans_detail
+          (state 1/3/5; fraud refund categories excluded).
+        agg: sum
+        expr: gmv_excl_fraud
+        fill_nulls_with: 0
+
+      - name: daily_buyers
+        type: simple
+        label: daily_buyers
+        description: >
+          Sum of daily distinct buyer counts. Supporting metric for
+          conversion_rate.
+        agg: sum
+        expr: daily_buyers
+        fill_nulls_with: 0
+
+      - name: daily_a2c_users
+        type: simple
+        label: daily_a2c_users
+        description: >
+          Sum of daily distinct A2C-user counts. Supporting metric for
+          a2c_rate.
+        agg: sum
+        expr: daily_a2c_users
+        fill_nulls_with: 0
+
+      - name: transactions
+        type: simple
+        label: transactions
+        description: >
+          Sum of daily distinct transaction counts. Supporting metric
+          for atv.
+        agg: sum
+        expr: transactions
+        fill_nulls_with: 0
+
+      - name: product_views
+        type: simple
+        label: product_views
+        description: >
+          Sum of daily product_views. Supporting metric for ctr.
+        agg: sum
+        expr: product_views
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: impressions
+        description: >
+          Sum of daily impressions. Supporting metric for ctr.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: a2c_rate
+        type: ratio
+        label: a2c_rate
+        description: >
+          daily_a2c_users / dau (weighted across days when rolled up).
+        numerator: daily_a2c_users
+        denominator: dau
+
+      - name: conversion_rate
+        type: ratio
+        label: conversion_rate
+        description: >
+          daily_buyers / dau (weighted across days when rolled up).
+        numerator: daily_buyers
+        denominator: dau
+
+      - name: ctr
+        type: ratio
+        label: ctr
+        description: >
+          product_views / impressions (weighted across days when
+          rolled up).
+        numerator: product_views
+        denominator: impressions
+
+      - name: atv
+        type: ratio
+        label: atv
+        description: >
+          gmv / transactions. Unrounded relative to daily
+          round(gmv/transactions, 2) in view.sql.
+        numerator: gmv
+        denominator: transactions
+
+      - name: week_copy
+        type: simple
+        label: week (copy)
+        description: >
+          Tableau week (copy): min(DATEPART week, dt) over the queried
+          grain.
+        agg: min
+        expr: week_of_year

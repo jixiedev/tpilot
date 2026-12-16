@@ -1,0 +1,525 @@
+version: 2
+
+models:
+  - name: weekly__9d46bd26_ffc9_98
+    description: >
+      Tableau Custom SQL datasource for Product Data / Revenue Summary /
+      custom_sql_query. Weekly finance rollup from bi.daily_finance_metrics
+      at week_start × buyer_region × buyer_country (avg registered DAU;
+      sum of commerce / ads / logistics / PB measures). Pre-aggregated at
+      that grain; MetricFlow SUM of additive measure columns matches
+      Tableau rollups within the extract. Avg. 7 Day DAU uses average of
+      the weekly avg(dau) values when further rolled up.
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: Revenue Summary
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,aa7b7ba0-2c23-c55c-d4cc-c0e158e5112b,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/revenue_summary/weekly__9d46bd26_ffc9_98.json
+          physical_tables:
+            - bi.daily_finance_metrics
+          hive_models:
+            - daily_finance_metrics
+        timezone: America/Los_Angeles
+        grain: >
+          One row per week_start × buyer_region × buyer_country after
+          weekly AVG(dau) / SUM(measures) over daily_finance_metrics.
+        usage: >
+          Example group-by: metric_time__week (week_start), buyer_region,
+          buyer_country, platform. Apply freshness lag at query time:
+          reporting_day / metric_time <= current_date - interval '2' day.
+          Summing pre-aggregated num_orders / num_transactions across
+          weeks = sum of weekly sums of daily distincts, not true
+          multi-week distinct. Averaging dau across geos/weeks averages
+          the weekly geo averages (same as Tableau Avg on the extract).
+        query_time_filters:
+          - "reporting_day <= current_date - interval '2' day (catalog: date(day) <= current_date - interval '2' day)"
+        query_time_group_by:
+          - week_start
+          - buyer_region
+          - buyer_country
+          - platform
+        parity_notes:
+          - "Hive wrapper exposes source day as reporting_day; view.sql date_trunc('week', date(day)) → week_start."
+          - "Catalog alias week renamed to week_start (MetricFlow reserves week); label remains Week."
+          - "Freshness lag date(day) <= current_date - 2 left as query-time filter (not baked into the view)."
+          - "Platform CASE preserves workbook typo Great Britian."
+          - "Ops PNL uses Tableau formula with PSP Fees = net_gmv * 0.024; catalog bound_formula used bare net_gmv in place of PSP Fees (likely export bug)."
+          - "Pre-aggregated Custom SQL: additive metrics SUM view columns; Avg. 7 Day DAU uses agg average on weekly avg(dau)."
+    semantic_model:
+      enabled: true
+      name: weekly_9d46bd26_ffc9_98
+    agg_time_dimension: week_start
+
+    columns:
+      - name: weekly_finance_geo_id
+        description: >
+          Surrogate primary key week_start|buyer_region|buyer_country for
+          one view-grain row.
+        entity:
+          type: primary
+          name: weekly_finance_geo
+          description: >
+            One weekly finance summary row at week_start × buyer_region
+            × buyer_country.
+
+      - name: week_start
+        description: >
+          Week-truncated calendar date from date_trunc('week',
+          reporting_day). True grain is week (not day). Catalog field
+          Week / bound_formula week.
+        granularity: week
+        dimension:
+          type: time
+          label: Week
+
+      - name: buyer_region
+        description: Wish marketing region code from daily_finance_metrics.
+        dimension:
+          type: categorical
+          label: buyer_region
+
+      - name: buyer_country
+        description: >
+          Display country name from daily_finance_metrics (e.g. United
+          States of America). Platform CASE uses typo Great Britian.
+        dimension:
+          type: categorical
+          label: buyer_country
+
+      - name: platform
+        description: >
+          Workbook platform bucket from buyer_country: Wish-O, Wish+,
+          ROW 9, or Other.
+        dimension:
+          type: categorical
+          label: Platform
+
+      - name: dau
+        description: >
+          Pre-aggregated avg(dau) at week_start × buyer_region ×
+          buyer_country (registered daily active users averaged across
+          days in the week).
+
+      - name: num_transactions
+        description: >
+          Pre-aggregated sum(num_transactions) at week × geo. Across
+          weeks = sum of weekly sums of daily distincts.
+
+      - name: num_orders
+        description: >
+          Pre-aggregated sum(num_orders) at week × geo. Across weeks =
+          sum of weekly sums of daily distincts.
+
+      - name: gross_gmv
+        description: Pre-aggregated sum(gross_gmv) at week × geo.
+
+      - name: giftcard
+        description: Pre-aggregated sum(giftcard) at week × geo.
+
+      - name: discounts
+        description: Pre-aggregated sum(discounts) at week × geo.
+
+      - name: net_gmv
+        description: Pre-aggregated sum(net_gmv) at week × geo.
+
+      - name: localized_merchant_eat_cost_amount
+        description: >
+          Pre-aggregated sum(localized_merchant_eat_cost_amount) at
+          week × geo.
+
+      - name: paid_merchant_usd
+        description: Pre-aggregated sum(paid_merchant_usd) at week × geo.
+
+      - name: merchant_eat_cost_in_usd
+        description: >
+          Pre-aggregated sum(merchant_eat_cost_in_usd) at week × geo.
+
+      - name: tax_cost
+        description: Pre-aggregated sum(tax_cost) at week × geo.
+
+      - name: merchant_tax_paid_usd
+        description: >
+          Pre-aggregated sum(merchant_tax_paid_usd) at week × geo.
+
+      - name: merchant_tax_merch_eat_usd
+        description: >
+          Pre-aggregated sum(merchant_tax_merch_eat_usd) at week × geo.
+
+      - name: merchant_tax_merch_eat
+        description: >
+          Pre-aggregated sum(merchant_tax_merch_eat) at week × geo.
+
+      - name: orig_full_cost_no_rebate
+        description: >
+          Pre-aggregated sum(orig_full_cost_no_rebate) at week × geo.
+
+      - name: full_cost_no_rebate
+        description: >
+          Pre-aggregated sum(full_cost_no_rebate) at week × geo.
+
+      - name: price_gmv
+        description: Pre-aggregated sum(price_gmv) at week × geo.
+
+      - name: shipping_gmv
+        description: Pre-aggregated sum(shipping_gmv) at week × geo.
+
+      - name: tax_flat_rate_shipping_gmv
+        description: >
+          Pre-aggregated sum(tax_flat_rate_shipping_gmv) at week × geo.
+
+      - name: merchant_price
+        description: Pre-aggregated sum(merchant_price) at week × geo.
+
+      - name: merchant_shipping
+        description: Pre-aggregated sum(merchant_shipping) at week × geo.
+
+      - name: ad_spend
+        description: Pre-aggregated sum(ad_spend) at week × geo.
+
+      - name: ad_spend_gmv
+        description: >
+          Pre-aggregated sum(ad_spend_gmv) at week × geo (catalog
+          GMV Ad Spend).
+
+      - name: refund_amount
+        description: Pre-aggregated sum(refund_amount) at week × geo.
+
+      - name: log_revenue
+        description: Pre-aggregated sum(log_revenue) at week × geo.
+
+      - name: log_costs
+        description: Pre-aggregated sum(log_costs) at week × geo.
+
+      - name: pb_revenue
+        description: Pre-aggregated sum(pb_revenue) at week × geo.
+
+    metrics:
+      # --- simple additive measures ---
+      - name: ad_spend
+        type: simple
+        label: Ad Spend
+        description: Sum of pre-aggregated ad_spend at the queried grain.
+        agg: sum
+        expr: ad_spend
+        fill_nulls_with: 0
+
+      - name: avg_7_day_dau
+        type: simple
+        label: Avg. 7 Day DAU
+        description: >
+          Average of weekly avg(dau) at the queried grain. At native
+          week × geo grain equals the view's avg(dau).
+        agg: average
+        expr: dau
+
+      - name: discounts
+        type: simple
+        label: Discounts
+        description: Sum of pre-aggregated discounts at the queried grain.
+        agg: sum
+        expr: discounts
+        fill_nulls_with: 0
+
+      - name: full_cost_no_rebate
+        type: simple
+        label: Full Cost No Rebate
+        description: >
+          Sum of pre-aggregated full_cost_no_rebate at the queried grain.
+        agg: sum
+        expr: full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: gmv_ad_spend
+        type: simple
+        label: GMV Ad Spend
+        description: >
+          Sum of pre-aggregated ad_spend_gmv (ad-attributed GMV) at the
+          queried grain.
+        agg: sum
+        expr: ad_spend_gmv
+        fill_nulls_with: 0
+
+      - name: giftcards
+        type: simple
+        label: Giftcards
+        description: Sum of pre-aggregated giftcard at the queried grain.
+        agg: sum
+        expr: giftcard
+        fill_nulls_with: 0
+
+      - name: gross_gmv
+        type: simple
+        label: Gross GMV
+        description: Sum of pre-aggregated gross_gmv at the queried grain.
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: logistics_cost
+        type: simple
+        label: Logistics Cost
+        description: Sum of pre-aggregated log_costs at the queried grain.
+        agg: sum
+        expr: log_costs
+        fill_nulls_with: 0
+
+      - name: logistics_revenue
+        type: simple
+        label: Logistics Revenue
+        description: Sum of pre-aggregated log_revenue at the queried grain.
+        agg: sum
+        expr: log_revenue
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost
+        type: simple
+        label: Merchant Eat Cost
+        description: >
+          Sum of pre-aggregated merchant_eat_cost_in_usd at the queried
+          grain.
+        agg: sum
+        expr: merchant_eat_cost_in_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid_usd
+        type: simple
+        label: Merchant Tax Paid USD
+        description: >
+          Sum of pre-aggregated merchant_tax_paid_usd at the queried
+          grain.
+        agg: sum
+        expr: merchant_tax_paid_usd
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: Sum of pre-aggregated net_gmv at the queried grain.
+        agg: sum
+        expr: net_gmv
+        fill_nulls_with: 0
+
+      - name: orig_full_cost_no_rebate
+        type: simple
+        label: Orig Full Cost No Rebate
+        description: >
+          Sum of pre-aggregated orig_full_cost_no_rebate at the queried
+          grain.
+        agg: sum
+        expr: orig_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: pb_revenue
+        type: simple
+        label: PB Revenue
+        description: Sum of pre-aggregated pb_revenue at the queried grain.
+        agg: sum
+        expr: pb_revenue
+        fill_nulls_with: 0
+
+      - name: paid_merchant
+        type: simple
+        label: Paid Merchant
+        description: >
+          Sum of pre-aggregated paid_merchant_usd at the queried grain.
+        agg: sum
+        expr: paid_merchant_usd
+        fill_nulls_with: 0
+
+      - name: product_gmv
+        type: simple
+        label: Product GMV
+        description: Sum of pre-aggregated price_gmv at the queried grain.
+        agg: sum
+        expr: price_gmv
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: Refund Amount
+        description: Sum of pre-aggregated refund_amount at the queried grain.
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: Tax Cost
+        description: Sum of pre-aggregated tax_cost at the queried grain.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0
+
+      - name: total_orders
+        type: simple
+        label: Total Orders
+        description: >
+          Sum of pre-aggregated num_orders. Across weeks = sum of
+          weekly sums of daily distincts, not true multi-week distinct.
+        agg: sum
+        expr: num_orders
+        fill_nulls_with: 0
+
+      - name: total_txn
+        type: simple
+        label: Total Txn
+        description: >
+          Sum of pre-aggregated num_transactions. Across weeks = sum of
+          weekly sums of daily distincts, not true multi-week distinct.
+        agg: sum
+        expr: num_transactions
+        fill_nulls_with: 0
+
+      - name: localized_merchant_eat_cost_amount
+        type: simple
+        label: localized_merchant_eat_cost_amount
+        description: >
+          Sum of pre-aggregated localized_merchant_eat_cost_amount at
+          the queried grain.
+        agg: sum
+        expr: localized_merchant_eat_cost_amount
+        fill_nulls_with: 0
+
+      - name: merchant_price
+        type: simple
+        label: merchant_price
+        description: Sum of pre-aggregated merchant_price at the queried grain.
+        agg: sum
+        expr: merchant_price
+        fill_nulls_with: 0
+
+      - name: merchant_shipping
+        type: simple
+        label: merchant_shipping
+        description: >
+          Sum of pre-aggregated merchant_shipping at the queried grain.
+        agg: sum
+        expr: merchant_shipping
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat
+        type: simple
+        label: merchant_tax_merch_eat
+        description: >
+          Sum of pre-aggregated merchant_tax_merch_eat at the queried
+          grain.
+        agg: sum
+        expr: merchant_tax_merch_eat
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat_usd
+        type: simple
+        label: merchant_tax_merch_eat_usd
+        description: >
+          Sum of pre-aggregated merchant_tax_merch_eat_usd at the
+          queried grain.
+        agg: sum
+        expr: merchant_tax_merch_eat_usd
+        fill_nulls_with: 0
+
+      - name: shipping_gmv
+        type: simple
+        label: shipping_gmv
+        description: Sum of pre-aggregated shipping_gmv at the queried grain.
+        agg: sum
+        expr: shipping_gmv
+        fill_nulls_with: 0
+
+      - name: tax_flat_rate_shipping_gmv
+        type: simple
+        label: tax_flat_rate_shipping_gmv
+        description: >
+          Sum of pre-aggregated tax_flat_rate_shipping_gmv at the
+          queried grain.
+        agg: sum
+        expr: tax_flat_rate_shipping_gmv
+        fill_nulls_with: 0
+
+      # --- ratio metrics ---
+      - name: avg_order_value
+        type: ratio
+        label: Avg Order Value
+        description: SUM(net_gmv) / SUM(num_orders).
+        numerator: net_gmv
+        denominator: total_orders
+
+      - name: avg_txn_value
+        type: ratio
+        label: Avg Txn Value
+        description: SUM(net_gmv) / SUM(num_transactions).
+        numerator: net_gmv
+        denominator: total_txn
+
+      - name: gmv_roas
+        type: ratio
+        label: GMV ROAS
+        description: SUM(net_gmv) / SUM(ad_spend).
+        numerator: net_gmv
+        denominator: ad_spend
+
+      # --- derived metrics ---
+      - name: commission_revenue
+        type: derived
+        label: Commission Revenue
+        description: >
+          net_gmv - paid_merchant_usd - merchant_eat_cost_in_usd -
+          tax_cost - merchant_tax_paid_usd - merchant_tax_merch_eat_usd.
+        expr: >
+          net_gmv - paid_merchant - merchant_eat_cost - tax_cost -
+          merchant_tax_paid_usd - merchant_tax_merch_eat_usd
+        input_metrics:
+          - name: net_gmv
+          - name: paid_merchant
+          - name: merchant_eat_cost
+          - name: tax_cost
+          - name: merchant_tax_paid_usd
+          - name: merchant_tax_merch_eat_usd
+
+      - name: giftcard_plus_discounts
+        type: derived
+        label: Giftcard + Discoounts
+        description: giftcard + discounts (catalog typo Discoounts preserved in label).
+        expr: giftcards + discounts
+        input_metrics:
+          - name: giftcards
+          - name: discounts
+
+      - name: psp_fees
+        type: derived
+        label: PSP Fees
+        description: net_gmv * 0.024.
+        expr: net_gmv * 0.024
+        input_metrics:
+          - name: net_gmv
+
+      - name: ops_pnl
+        type: derived
+        label: Ops PNL
+        description: >
+          (Commission Revenue + PB Revenue + Logistics Revenue) -
+          (Ad Spend + PSP Fees - Logistics Cost). Uses Tableau formula
+          with PSP Fees = net_gmv * 0.024 (catalog bound_formula omitted
+          the 0.024 factor).
+        expr: >
+          commission_revenue + pb_revenue + logistics_revenue -
+          ad_spend - psp_fees + logistics_cost
+        input_metrics:
+          - name: commission_revenue
+          - name: pb_revenue
+          - name: logistics_revenue
+          - name: ad_spend
+          - name: psp_fees
+          - name: logistics_cost
+
+      - name: take_rate
+        type: ratio
+        label: Take Rate
+        description: >
+          SUM(net_gmv - paid_merchant_usd - merchant_eat_cost_in_usd -
+          tax_cost - merchant_tax_paid_usd - merchant_tax_merch_eat_usd)
+          / SUM(net_gmv).
+        numerator: commission_revenue
+        denominator: net_gmv

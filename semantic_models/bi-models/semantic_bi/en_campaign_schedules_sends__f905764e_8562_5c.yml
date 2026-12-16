@@ -1,0 +1,260 @@
+version: 2
+
+models:
+  - name: en_campaign_schedules_sends__f905764e_8562_5c
+    description: >
+      E/N Daily Scheduled Volume vs. Sent Volume logical view (Campaigns /
+      Custom SQL Query). One row per dt × source with pre-aggregated users
+      and campaigns from convey_schedule, emails, push_noti_sent,
+      email_click, email_open, and push_notification. Source values:
+      schedules, emails_sent, pushes_sent, email_clicks, email_opens,
+      push_clicks. Summing users/campaigns across days is sum-of-daily
+      distincts (same as Tableau SUM on the extract), not a global distinct.
+    config:
+      meta:
+        tableau:
+          project: Campaigns
+          workbook: E/N Daily Scheduled Volume vs. Sent Volume
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,82adef2e-22b8-2d22-8c8a-5b6cc65e98fb,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/campaigns/e_n_daily_scheduled_volume_vs_sent_volume/en_campaign_schedules_sends__f905764e_8562_5c.json
+          physical_tables:
+            - sweeper_pt.convey_schedule
+            - sweeper_pt.email_click
+            - sweeper_pt.email_open
+            - sweeper_pt.emails
+            - sweeper_pt.push_noti_sent
+            - sweeper_pt.push_notification
+          hive_models:
+            - convey_schedule
+            - email_click
+            - email_open
+            - emails
+            - sweeper_pt__push_noti_sent
+            - push_notification
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, source) after source-specific distinct / count
+          aggregates. Matches catalog view.sql output columns dt, source,
+          users, campaigns (plus derived sent_day).
+        usage: >
+          Group by metric_time / dt (Calendar Day) and/or source, sent_day.
+          Filter source when reading channel-specific ratios. Apply the
+          catalog extract lookback (dt between current_date - 35 days and
+          current_date - 1 day) at query time. Pre-aggregated users /
+          campaigns — summing across days is sum-of-daily distincts.
+        query_time_filters:
+          - "dt between current_date - interval '35' day and current_date - interval '1' day (catalog extract window; not baked)"
+        query_time_group_by:
+          - dt
+          - source
+          - sent_day
+        query_time_measures:
+          - "Campaigns / Users WoW % Change and *_7d_ago LOOKUP fields: Tableau table calcs — not MetricFlow metrics"
+          - "Email/Push CTR/OTR WoW % Change: Tableau LOOKUP on ratio — not MetricFlow metrics"
+        parity_notes:
+          - "Matched view.sql pre-aggregation at dt × source with source-specific users/campaigns definitions."
+          - "Collapsed five weekly schedules UNION branches into one schedules aggregate (same rows when extract window applied at query time)."
+          - "Omitted catalog extract windows (35d lookback / weekly schedule slices) — query-time."
+          - "schedules users uses approx_distinct(user_id) as in view.sql; other sources use count(distinct user_id)."
+          - "email_clicks / email_opens / push_clicks campaigns = count(distinct user_id || campaign_id)."
+          - "sent_day = dt + 1 day when source = schedules, else dt (catalog Sent Day)."
+          - "LOOKUP / WoW % Change measures omitted — Tableau table calcs."
+          - "Hive wrappers cast dt to date; view compares date-typed partitions (catalog used varchar casts)."
+    semantic_model:
+      enabled: true
+      name: en_campaign_schedules_sends_f905764e_8562_5c
+    agg_time_dimension: dt
+    primary_entity: en_campaign_schedules_sends_row
+
+    columns:
+      - name: dt
+        description: >
+          Hive partition / calendar day from each sweeper_pt source table
+          (view.sql dt). Day grain. Catalog Calendar Day.
+        granularity: day
+        dimension:
+          type: time
+          label: Calendar Day
+          is_partition: true
+
+      - name: source
+        description: >
+          Event stream label: schedules, emails_sent, pushes_sent,
+          email_clicks, email_opens, or push_clicks.
+        dimension:
+          type: categorical
+          label: Source
+
+      - name: sent_day
+        description: >
+          Catalog Sent Day: dt + 1 day when source = schedules, else dt
+          (schedules are attributed to the following send day).
+        granularity: day
+        dimension:
+          type: time
+          label: Sent Day
+
+      - name: users
+        description: >
+          Pre-aggregated distinct users at dt × source (approx_distinct
+          for schedules; count(distinct user_id) otherwise).
+      - name: campaigns
+        description: >
+          Pre-aggregated campaign/event count at dt × source (count(*) for
+          schedules / emails_sent / pushes_sent; count(distinct
+          user_id||campaign_id) for email_clicks / email_opens /
+          push_clicks).
+
+    metrics:
+      - name: campaigns
+        type: simple
+        label: campaigns
+        description: >
+          Sum of pre-aggregated campaigns at view grain (Tableau SUM of
+          campaigns). Meaning depends on Source.
+        agg: sum
+        expr: campaigns
+
+      - name: users
+        type: simple
+        label: users
+        description: >
+          Sum of pre-aggregated users at view grain (Tableau SUM of
+          users). Meaning depends on Source.
+        agg: sum
+        expr: users
+
+      - name: email_clicks_campaigns
+        type: simple
+        label: Email clicks campaigns
+        description: >
+          Sum of campaigns where source = email_clicks (user×campaign
+          distinct click pairs).
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'email_clicks'"
+
+      - name: emails_sent_campaigns
+        type: simple
+        label: Emails sent campaigns
+        description: Sum of campaigns where source = emails_sent.
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'emails_sent'"
+
+      - name: email_opens_campaigns
+        type: simple
+        label: Email opens campaigns
+        description: >
+          Sum of campaigns where source = email_opens (user×campaign
+          distinct open pairs).
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'email_opens'"
+
+      - name: push_clicks_campaigns
+        type: simple
+        label: Push clicks campaigns
+        description: >
+          Sum of campaigns where source = push_clicks (user×campaign
+          distinct click pairs).
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'push_clicks'"
+
+      - name: pushes_sent_campaigns
+        type: simple
+        label: Pushes sent campaigns
+        description: Sum of campaigns where source = pushes_sent.
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'pushes_sent'"
+
+      - name: schedules_campaigns
+        type: simple
+        label: Schedules campaigns
+        description: Sum of campaigns where source = schedules.
+        agg: sum
+        expr: campaigns
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'schedules'"
+
+      - name: emails_sent_users
+        type: simple
+        label: Emails sent users
+        description: Sum of users where source = emails_sent.
+        agg: sum
+        expr: users
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'emails_sent'"
+
+      - name: pushes_sent_users
+        type: simple
+        label: Pushes sent users
+        description: Sum of users where source = pushes_sent.
+        agg: sum
+        expr: users
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'pushes_sent'"
+
+      - name: schedules_users
+        type: simple
+        label: Schedules users
+        description: Sum of users where source = schedules.
+        agg: sum
+        expr: users
+        filter: "{{ Dimension('en_campaign_schedules_sends_row__source') }} = 'schedules'"
+
+      - name: email_ctr
+        type: ratio
+        label: Email CTR
+        description: >
+          sum(campaigns | email_clicks) / sum(campaigns | emails_sent).
+        numerator: email_clicks_campaigns
+        denominator: emails_sent_campaigns
+
+      - name: email_otr
+        type: ratio
+        label: Email OTR
+        description: >
+          sum(campaigns | email_opens) / sum(campaigns | emails_sent).
+        numerator: email_opens_campaigns
+        denominator: emails_sent_campaigns
+
+      - name: push_ctr
+        type: ratio
+        label: Push CTR
+        description: >
+          sum(campaigns | push_clicks) / sum(campaigns | pushes_sent).
+        numerator: push_clicks_campaigns
+        denominator: pushes_sent_campaigns
+
+      - name: emails_sent_scheduled
+        type: ratio
+        label: Emails Sent/Scheduled
+        description: >
+          sum(campaigns | emails_sent) / sum(campaigns | schedules).
+        numerator: emails_sent_campaigns
+        denominator: schedules_campaigns
+
+      - name: pushes_sent_scheduled
+        type: ratio
+        label: Pushes Sent/Scheduled
+        description: >
+          sum(campaigns | pushes_sent) / sum(campaigns | schedules).
+        numerator: pushes_sent_campaigns
+        denominator: schedules_campaigns
+
+      - name: email_users_sent_scheduled
+        type: ratio
+        label: Email Users Sent/Scheduled
+        description: >
+          sum(users | emails_sent) / sum(users | schedules).
+        numerator: emails_sent_users
+        denominator: schedules_users
+
+      - name: push_users_sent_scheduled
+        type: ratio
+        label: Push Users Sent/Scheduled
+        description: >
+          sum(users | pushes_sent) / sum(users | schedules).
+        numerator: pushes_sent_users
+        denominator: schedules_users

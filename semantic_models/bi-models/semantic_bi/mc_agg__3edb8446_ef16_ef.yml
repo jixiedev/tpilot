@@ -1,0 +1,364 @@
+version: 2
+
+models:
+  - name: mc_agg__3edb8446_ef16_ef
+    description: >
+      Micro Collection Dashboard aggregate logical view for Consumer Data /
+      Micro Collection Dashboard (Custom SQL Query). Grain is one row per
+      client × country_code × dt for Micro Collection page_id = '20' feed-tile
+      activity, with pre-aggregated impression / click / a2c / order / GMV /
+      revenue measures and distinct user counts (impression DAU, click users,
+      a2c users, buyers via 30-day a2c→transaction attribution). Implements
+      Tableau Custom SQL over feed_tile_interactions_detail, add_to_cart_data_detail,
+      and fct_transaction_variations via ref(); does not rewrite the physical models.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: Micro Collection Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,157a645f-8ab4-f1be-e108-94ab4355fdd6,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/micro_collection_dashboard/mc_agg__3edb8446_ef16_ef.json
+          physical_tables:
+            - core_data.fct_transaction_variations
+            - wish.add_to_cart_data_detail
+            - wish.feed_tile_interactions_detail
+          hive_models:
+            - fct_transaction_variations
+            - add_to_cart_data_detail
+            - feed_tile_interactions_detail
+        usage: >
+          Pre-aggregated Micro Collection funnel view. Filter metric_time / dt
+          (apply Tableau extract windows dt >= 2024-01-01 on feed/a2c and
+          dt >= 2023-10-01 on transactions at query time). Example group-by:
+          dt, client, country_code. Summing num_user_imp / num_user_click /
+          num_user_a2c / num_buyer across a subset of dimensions is
+          sum-of-slice-distincts, not a global distinct. Tableau parameter
+          switches Metrics / Metrics backup / Metrics2 / Metrics3 pick among
+          the simple and ratio metrics below at query time — they are not
+          materialized as IF expressions.
+        query_time_filters:
+          - "dt >= date '2024-01-01' (Tableau extract window on feed_tile and a2c sides; omitted from view SQL)"
+          - "dt >= date '2023-10-01' (Tableau extract window on fct_transaction_variations; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - client
+          - country_code
+        query_time_parameter_metrics:
+          - "Metrics: switches among impression, click, a2c, orders, transactions, gmv, revenue"
+          - "Metrics backup: switches among num_user_imp (DAU), num_user_click, num_user_a2c, click, impression, a2c, impression_per_dau, click_per_dau, a2c_per_dau, ctr (Product CTR), product_a2c_from_imp, user_ctr, user_a2c_from_imp, buyer_from_imp, num_buyer, gmv, orders"
+          - "Metrics2: switches among num_user_imp (DAU), num_user_click, num_user_a2c, num_buyer, impression_per_dau, click_per_dau, a2c_per_dau, order_per_dau"
+          - "Metrics3: switches among ctr (Product CTR), product_a2c_from_imp, rpm, user_ctr, user_a2c_from_imp, buyer_from_imp"
+        parity_notes:
+          - "Kept page_id = '20' and collection_id NOT IN (hidden_treasures_2_15_24, refresh_top10_1_30_24, grandpa_ray_picks_24) as true view-definition filters."
+          - "Kept is_ltd_product = 'false' on fct_transaction_variations (business definition, not extract window)."
+          - "Omitted feed/a2c dt >= '2024-01-01' and txn dt >= '2023-10-01' (extract lookbacks) as query-time."
+          - "Preserved 30-day a2c→transaction attribution join: date(a2c.dt) between date_add('day', -30, date(t.dt)) and date(t.dt)."
+          - "collection_id for joins comes from json_extract(page_field/page_fields, '$.collection_id'); WHERE exclusions use the wrapper collection_id column (same as view.sql)."
+          - "Txn-side collection_id uses split_part(..., '?', 1) matching view.sql."
+          - "Client label CASE on fct_transaction_variations integer client (0→web … 4→mobileweb) matches view.sql for join to feed/a2c string client."
+          - "LEFT JOIN a2c and txn_a2c_attr at user×collection×client×dt; outer GROUP BY client×country_code×dt with SUM / COUNT DISTINCT matches view.sql."
+          - "COUNT DISTINCT user_id patterns match view.sql; measures are then summable pre-aggregates at the view grain."
+          - "Tableau fields Metrics / Metrics backup / Metrics2 / Metrics3 are parameter UI switches — not materialized; use the underlying simple/ratio metrics."
+          - "Hive wrappers expose dt as date; day grain preserved."
+    semantic_model:
+      enabled: true
+      name: mc_agg_3edb8446_ef16_ef
+    agg_time_dimension: dt
+
+    columns:
+      - name: mc_agg_id
+        description: >
+          Surrogate primary key, client|country_code|dt.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: mc_agg_row
+          description: >
+            One Micro Collection funnel slice for a calendar day × client ×
+            country code.
+
+      - name: dt
+        description: >
+          Activity calendar day from feed_tile_interactions_detail (a.dt).
+          True grain is day. Upstream partition is US/Pacific on the Hive
+          tables. Buyer measures attribute on transaction dt after the
+          30-day a2c join, then align to the same a.dt via the LEFT JOIN.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / channel from feed_tile_interactions_detail (string codes
+          such as web, iosapp, androidapp). Transaction side is mapped to
+          the same string codes before join.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Country code from feed_tile via max_by(country_code, event_time)
+          at user×collection×client×dt, then rolled to the view grain.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: impression
+        description: >
+          Sum of impression events (action = 'impression') at the view
+          grain. Pre-aggregated — summing across slices is sum-of-slice
+          totals.
+      - name: click
+        description: >
+          Sum of click events (action = 'clicked') at the view grain.
+          Pre-aggregated.
+      - name: a2c
+        description: >
+          Sum of add-to-cart events from add_to_cart_data_detail at the
+          view grain (null contributions from unmatched LEFT JOIN rows
+          ignored by SUM). Pre-aggregated.
+      - name: orders
+        description: >
+          Sum of distinct order_id counts from 30-day a2c-attributed
+          transactions at the view grain. Pre-aggregated.
+      - name: transactions
+        description: >
+          Sum of distinct transaction_id counts from 30-day a2c-attributed
+          transactions at the view grain. Pre-aggregated.
+      - name: gmv
+        description: >
+          Sum of gmv_variation from 30-day a2c-attributed non-LTD
+          transactions at the view grain. Pre-aggregated.
+      - name: revenue
+        description: >
+          Sum of raw_revenue_variation from 30-day a2c-attributed non-LTD
+          transactions at the view grain. Pre-aggregated.
+      - name: quantity
+        description: >
+          Sum of quantity from 30-day a2c-attributed non-LTD transactions
+          at the view grain. Pre-aggregated.
+      - name: num_user_imp
+        description: >
+          Count distinct user_id with a Micro Collection impression at the
+          view grain (DAU). Pre-aggregated — summing across slices is
+          sum-of-slice-distincts.
+      - name: num_user_click
+        description: >
+          Count distinct user_id with click >= 1 at the view grain.
+          Pre-aggregated — summing across slices is sum-of-slice-distincts.
+      - name: num_user_a2c
+        description: >
+          Count distinct user_id with a matching a2c row at the view grain.
+          Pre-aggregated — summing across slices is sum-of-slice-distincts.
+      - name: num_buyer
+        description: >
+          Count distinct user_id with a matching 30-day a2c-attributed
+          transaction at the view grain. Pre-aggregated — summing across
+          slices is sum-of-slice-distincts.
+
+    metrics:
+      - name: impression
+        type: simple
+        label: impression
+        description: >
+          Sum of pre-aggregated Micro Collection impressions at
+          client × country_code × dt.
+        agg: sum
+        expr: impression
+        fill_nulls_with: 0
+
+      - name: click
+        type: simple
+        label: click
+        description: >
+          Sum of pre-aggregated Micro Collection clicks at
+          client × country_code × dt.
+        agg: sum
+        expr: click
+        fill_nulls_with: 0
+
+      - name: a2c
+        type: simple
+        label: a2c
+        description: >
+          Sum of pre-aggregated Micro Collection add-to-carts at
+          client × country_code × dt.
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: orders
+        description: >
+          Sum of pre-aggregated distinct order counts from 30-day
+          a2c-attributed transactions at client × country_code × dt.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: transactions
+        type: simple
+        label: transactions
+        description: >
+          Sum of pre-aggregated distinct transaction counts from 30-day
+          a2c-attributed transactions at client × country_code × dt.
+        agg: sum
+        expr: transactions
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of pre-aggregated GMV from 30-day a2c-attributed non-LTD
+          transactions at client × country_code × dt.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: >
+          Sum of pre-aggregated revenue from 30-day a2c-attributed non-LTD
+          transactions at client × country_code × dt.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of pre-aggregated quantity from 30-day a2c-attributed non-LTD
+          transactions at client × country_code × dt.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: num_user_imp
+        type: simple
+        label: num_user_imp
+        description: >
+          Sum of pre-aggregated distinct Micro Collection impression users
+          (DAU) at client × country_code × dt.
+        agg: sum
+        expr: num_user_imp
+        fill_nulls_with: 0
+
+      - name: num_user_click
+        type: simple
+        label: num_user_click
+        description: >
+          Sum of pre-aggregated distinct Micro Collection click users at
+          client × country_code × dt.
+        agg: sum
+        expr: num_user_click
+        fill_nulls_with: 0
+
+      - name: num_user_a2c
+        type: simple
+        label: num_user_a2c
+        description: >
+          Sum of pre-aggregated distinct Micro Collection a2c users at
+          client × country_code × dt.
+        agg: sum
+        expr: num_user_a2c
+        fill_nulls_with: 0
+
+      - name: num_buyer
+        type: simple
+        label: num_buyer
+        description: >
+          Sum of pre-aggregated distinct Micro Collection buyers
+          (30-day a2c-attributed) at client × country_code × dt.
+        agg: sum
+        expr: num_buyer
+        fill_nulls_with: 0
+
+      - name: a2cr
+        type: ratio
+        label: A2CR
+        description: SUM(a2c) / SUM(click).
+        numerator: a2c
+        denominator: click
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: >
+          SUM(click) / SUM(impression). Also backs Tableau Metrics3 /
+          Metrics backup "Product CTR".
+        numerator: click
+        denominator: impression
+
+      - name: product_a2c_from_imp
+        type: ratio
+        label: Product A2C from Imp
+        description: SUM(a2c) / SUM(impression).
+        numerator: a2c
+        denominator: impression
+
+      - name: impression_per_dau
+        type: ratio
+        label: Impression per DAU
+        description: SUM(impression) / SUM(num_user_imp).
+        numerator: impression
+        denominator: num_user_imp
+
+      - name: click_per_dau
+        type: ratio
+        label: Click per DAU
+        description: SUM(click) / SUM(num_user_imp).
+        numerator: click
+        denominator: num_user_imp
+
+      - name: a2c_per_dau
+        type: ratio
+        label: A2C per DAU
+        description: SUM(a2c) / SUM(num_user_imp).
+        numerator: a2c
+        denominator: num_user_imp
+
+      - name: order_per_dau
+        type: ratio
+        label: Order per DAU
+        description: SUM(orders) / SUM(num_user_imp).
+        numerator: orders
+        denominator: num_user_imp
+
+      - name: user_ctr
+        type: ratio
+        label: User CTR
+        description: SUM(num_user_click) / SUM(num_user_imp).
+        numerator: num_user_click
+        denominator: num_user_imp
+
+      - name: user_a2c_from_imp
+        type: ratio
+        label: User A2C from Imp
+        description: SUM(num_user_a2c) / SUM(num_user_imp).
+        numerator: num_user_a2c
+        denominator: num_user_imp
+
+      - name: buyer_from_imp
+        type: ratio
+        label: Buyer from Imp
+        description: SUM(num_buyer) / SUM(num_user_imp).
+        numerator: num_buyer
+        denominator: num_user_imp
+
+      - name: rpm
+        type: derived
+        label: RPM
+        description: 1000 * SUM(gmv) / SUM(impression).
+        expr: 1000.0 * gmv / nullif(impression, 0)
+        input_metrics:
+          - name: gmv
+          - name: impression

@@ -1,0 +1,190 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__7d61f9b7_23c8_bd
+    description: >
+      CS finance contact-ratio logical view for Tableau Customer Support /
+      2022 CS Finance Contact Ratio / Custom SQL Query. Valid orders
+      (wish.fact_trans_detail × wish.master_users ×
+      customer_support.dim_locale_code_nholmes) and inbound ticket volume
+      (sweeper.logical_queue × customer_support.merch_locale_lookup_nholmes)
+      are aggregated to locale × month independently, then INNER JOINed.
+      Contact ratios are inbound / ticket volume per 100 valid orders.
+      Matches catalog extract grain (locale × rolling_month); dual-stream
+      pre-aggregation cannot be reproduced via a finer single-fact grain.
+    config:
+      meta:
+        tableau:
+          project: Customer Support
+          workbook: 2022 CS Finance Contact Ratio
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ef5258e0-7ba1-86c5-6e2c-4ba2d8801dd7,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/customer_support/2022_cs_finance_contact_ratio/custom_sql_query_sweeper__7d61f9b7_23c8_bd.json
+          physical_tables:
+            - customer_support.dim_locale_code_nholmes
+            - customer_support.merch_locale_lookup_nholmes
+            - sweeper.logical_queue
+            - wish.fact_trans_detail
+            - wish.master_users
+          hive_models:
+            - dim_locale_code_nholmes
+            - merch_locale_lookup_nholmes
+            - logical_queue
+            - fact_trans_detail
+            - master_users
+        timezone: America/Los_Angeles
+        grain: >
+          One row per normalized locale display name × calendar month
+          (Pacific). Catalog view.sql grain is the same after the orders
+          ⋈ tickets INNER JOIN on month + locale.
+        usage: >
+          Example group-by matching Custom SQL grain: metric_time__month
+          (rolling_month), locale. Apply extract lookback windows at
+          query time (see query_time_filters). Prefer derived contact-
+          ratio metrics over summing pre-rounded inbound_contact_ratio /
+          ticket_contact_ratio columns when rolling up across months.
+        query_time_filters:
+          - "fact_trans_detail.dt > date '2021-01-01' (catalog lower bound; not baked into the view)"
+          - "date(fact_trans_detail.dt) > date_add('month', -18, current_date) (Tableau extract lookback on orders)"
+          - "date(logical_queue.dt) > date_add('month', -18, current_date) (Tableau extract lookback on tickets)"
+        query_time_group_by:
+          - "locale"
+          - "metric_time__month (rolling_month)"
+        parity_notes:
+          - "Matched catalog locale × month extract grain; dual independent aggregations INNER JOINed — not fine-grained for MetricFlow rollup from raw facts."
+          - "Omitted extract windows dt > '2021-01-01' and date_add('month', -18, current_date) as query-time filters."
+          - "Baked state in (1,3,5), refund_reason_category is null or != 28, assigned_to_queue like 'true' (define valid orders / inbound volume)."
+          - "Time attribution uses from_unixtime(..., 'America/Los_Angeles') month trunc on transaction_time (orders) and logical_queue.time (tickets) — not partition dt."
+          - "rolling_month granularity month from date_trunc('month', ...); cast to date for MetricFlow spine."
+          - "Ticket locale_label CASE collapses Greek / Norwegian variants to match order-side dim_locale_code_nholmes.locale display names."
+          - "inbound_volume = count(ticket_id); ticket_volume = count(distinct ticket_id); valid_orders = count(*) of filtered line rows."
+          - "INNER JOIN orders ⋈ tix drops locales/months present on only one side (same as Custom SQL); COALESCE on volumes is redundant after INNER JOIN but retained for parity."
+          - "inbound_contact_ratio / ticket_contact_ratio SQL columns keep ROUND(*100, 2); MetricFlow derived metrics recompute *100 without fixed 2-decimal rounding (prefer derived when rolling up)."
+          - "Natural metric name inbound_volume may collide with queue_volume Tableau models — run review.prompt if dbt parse reports duplicates."
+          - "ORDER BY locale, rolling_month omitted (meaningless on a view)."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_7d61f9b7_23c8_bd
+    agg_time_dimension: rolling_month
+
+    columns:
+      - name: locale_month_id
+        description: >
+          Surrogate key locale_label|rolling_month for one row of this
+          contact-ratio extract.
+        data_tests:
+          - not_null
+          - unique
+        entity:
+          type: primary
+          name: locale_month
+          description: >
+            One locale × month cell in the CS finance contact-ratio view.
+
+      - name: locale
+        description: >
+          Normalized locale display name from the ticket-side
+          locale_label CASE (Greek / Norwegian collapsed; else
+          merch_locale_lookup_nholmes.locale_label). INNER JOINed to
+          order-side dim_locale_code_nholmes.locale.
+        dimension:
+          type: categorical
+          label: locale
+
+      - name: rolling_month
+        description: >
+          Month-truncated calendar date from date_trunc('month',
+          date(from_unixtime(transaction_time / logical_queue.time,
+          'America/Los_Angeles'))). True grain is month (Pacific).
+          Matches Tableau rolling_month / txn_month / tix_month join key.
+        granularity: month
+        dimension:
+          type: time
+          label: rolling_month
+
+      - name: valid_orders
+        description: >
+          Pre-aggregated count(*) of filtered fact_trans_detail line rows
+          for this locale × month. SUM at extract grain is identity;
+          SUM across months rolls up order volume.
+
+      - name: inbound_volume
+        description: >
+          Pre-aggregated count(ticket_id) of logical_queue assignment
+          events (assigned_to_queue like 'true') for this locale × month.
+          Not count-distinct — repeat assignments count again.
+
+      - name: ticket_volume
+        description: >
+          Pre-aggregated count(distinct ticket_id) of logical_queue
+          assignment events for this locale × month.
+
+      - name: inbound_contact_ratio
+        description: >
+          Pre-rounded ROUND(inbound_volume * 100.0 / valid_orders, 2) at
+          extract grain. Prefer the derived inbound_contact_ratio metric
+          when rolling up; do not SUM this column across months.
+
+      - name: ticket_contact_ratio
+        description: >
+          Pre-rounded ROUND(ticket_volume * 100.0 / valid_orders, 2) at
+          extract grain. Prefer the derived ticket_contact_ratio metric
+          when rolling up; do not SUM this column across months.
+
+    metrics:
+      - name: valid_orders
+        type: simple
+        label: valid_orders
+        description: >
+          Sum of pre-aggregated valid order line counts (state in 1,3,5;
+          refund_reason_category null or != 28) per locale × month.
+          Matches catalog valid_orders at extract grain.
+        agg: sum
+        expr: valid_orders
+        fill_nulls_with: 0
+
+      - name: inbound_volume
+        type: simple
+        label: inbound_volume
+        description: >
+          Sum of pre-aggregated count(ticket_id) inbound queue assignment
+          events (assigned_to_queue like 'true') per locale × month.
+          Matches catalog inbound_volume. Natural name may collide with
+          Queue Volume Tableau models — run review.prompt on duplicate.
+        agg: sum
+        expr: inbound_volume
+        fill_nulls_with: 0
+
+      - name: ticket_volume
+        type: simple
+        label: ticket_volume
+        description: >
+          Sum of pre-aggregated count(distinct ticket_id) per locale ×
+          month. Matches catalog ticket_volume.
+        agg: sum
+        expr: ticket_volume
+        fill_nulls_with: 0
+
+      - name: inbound_contact_ratio
+        type: derived
+        label: inbound_contact_ratio
+        description: >
+          inbound_volume * 100.0 / valid_orders — contact ratio as a
+          percentage, matching view.sql ROUND(*100, 2) semantics without
+          fixed 2-decimal rounding. Recomputes correctly when rolling up.
+        expr: inbound_volume * 100.0 / nullif(valid_orders, 0)
+        input_metrics:
+          - name: inbound_volume
+          - name: valid_orders
+
+      - name: ticket_contact_ratio
+        type: derived
+        label: ticket_contact_ratio
+        description: >
+          ticket_volume * 100.0 / valid_orders — distinct-ticket contact
+          ratio as a percentage, matching view.sql ROUND(*100, 2)
+          semantics without fixed 2-decimal rounding.
+        expr: ticket_volume * 100.0 / nullif(valid_orders, 0)
+        input_metrics:
+          - name: ticket_volume
+          - name: valid_orders

@@ -1,0 +1,463 @@
+version: 2
+
+models:
+  - name: new_previous_week_top_listing__1af67f10_a9ff_33
+    description: >
+      Previous-week top listing Custom SQL for Tableau Supply Data /
+      Weekly Exec Business Review. Logical view over
+      supply.weekly_top_product_second_week_performance left-joined to
+      latest_listing_category_predictions and wish_product_categories
+      (leaf → ancestor path) to attach left_category and image_url.
+      Grain is one row per top-listing product-week (after taxonomy
+      joins may fan out) — matching catalog view.sql.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: Weekly Exec Business Review
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,7514332e-d8b2-58e0-8b0a-625f915a4829,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/weekly_exec_business_review/new_previous_week_top_listing__1af67f10_a9ff_33.json
+          physical_tables:
+            - structured_data.latest_listing_category_predictions
+            - structured_data.wish_product_categories
+            - supply.weekly_top_product_second_week_performance
+          hive_models:
+            - latest_listing_category_predictions
+            - wish_product_categories
+            - weekly_top_product_second_week_performance
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, product_id) from
+          weekly_top_product_second_week_performance after LEFT JOINing
+          listing category predictions and taxonomy (leaf → ancestor).
+          Taxonomy fan-out can duplicate product-week rows when multiple
+          wish_product_categories rows match the same id.
+        usage: >
+          Filter to the latest cohort week first
+          (dt = max(dt)) — that is the view.sql CTE window left as
+          query-time. Group by product_id, merchant_id, merchant_name,
+          left_category, wss_tier, second_week_wss_tier,
+          suspected_country, url, image_url, mid_created_date,
+          second_week_dt (and/or metric_time__day). Additive pre-agg
+          commerce measures SUM across products; unique_buyer /
+          second_week_unique_buyer are per-product distinct counts so
+          summing double-counts buyers active on several listings. WoW
+          derived metrics divide follow-up week by first-week baseline.
+        query_time_filters:
+          - >
+            dt = max(dt) — view.sql CTE
+            `where dt in (select max(dt) from
+            supply.weekly_top_product_second_week_performance)` left as
+            query-time latest-cohort extract window.
+        query_time_group_by:
+          - dt
+          - product_id
+          - merchant_id
+          - merchant_name
+          - left_category
+          - wss_tier
+          - second_week_wss_tier
+          - suspected_country
+          - url
+          - image_url
+          - mid_created_date
+          - second_week_dt
+        parity_notes:
+          - >
+            Latest-cohort CTE filter `dt in (select max(dt) ...)` omitted
+            from SQL (query-time filter on dt) per extract-window
+            guidance. Tableau workbook name implies previous-week /
+            latest cohort; apply at query time.
+          - >
+            Joins match Custom SQL: LEFT JOIN predictions on
+            listing_id = product_id; LEFT JOIN wish_product_categories
+            taxonomy1 on category_id = id; LEFT JOIN taxonomy2 on
+            taxonomy1.ancestor_id = taxonomy2.id.
+            left_category = taxonomy2.category_path.
+          - >
+            Fan-out risk: wish_product_categories grain is one row per
+            (id, category_tree_id, category_tree_version, dt). Custom
+            SQL does not filter tree version or dt, so duplicate
+            taxonomy rows can inflate measures the same way as Tableau
+            — preserved intentionally.
+          - >
+            image_url =
+            concat('https://contestimg.wish.com/api/webimage/',
+            product_id, '-original.jpg') matches view.sql.
+          - >
+            Columns listed explicitly from the physical-table contract
+            of weekly_top_product_second_week_performance (no SELECT *);
+            Hive-wrapper-only helpers (weekly_top_product_week_id,
+            wss_tier_name, suspected_country_name) omitted to match
+            Custom SQL t1.* over the warehouse table.
+          - >
+            Commerce metrics are pre-aggregated at product-week grain;
+            SUM across products is exact for additive measures. WoW
+            metrics match catalog
+            (second_week_* - first_week_*) / first_week_* with
+            nullif on zero baseline.
+          - >
+            unique_buyer / second_week_unique_buyer are per-product
+            distinct-buyer counts — summing across products yields
+            buyer-listing pairs, not distinct buyers.
+          - >
+            mqs / second_week_mqs use average (score snapshots); other
+            commerce / engagement measures use sum.
+    semantic_model:
+      enabled: true
+      name: new_previous_week_top_listing_1af67f10_a9ff_33
+    agg_time_dimension: dt
+    primary_entity: new_previous_week_top_listing_row
+
+    columns:
+      - name: product_id
+        description: >
+          Product / listing identifier. Join key to
+          latest_listing_category_predictions.listing_id. Tableau
+          field product_id.
+        entity:
+          type: foreign
+          name: product
+          description: Top listing product.
+
+      - name: merchant_id
+        description: >
+          Merchant identifier for the listing. Tableau field
+          merchant_id.
+        entity:
+          type: foreign
+          name: merchant
+          description: Merchant owning the top listing.
+
+      - name: url
+        description: >
+          Canonical Wish product URL. Tableau field url.
+        dimension:
+          type: categorical
+          label: url
+
+      - name: merchant_name
+        description: >
+          Merchant display name. Tableau field merchant_name.
+        dimension:
+          type: categorical
+          label: merchant_name
+
+      - name: dt
+        description: >
+          First-week top-listing cohort end date (day grain). Default
+          metric time and cohort selector — filter to max(dt) for the
+          previous-week workbook view. Tableau field dt.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: second_week_dt
+        description: >
+          Follow-up week end date (day grain). As-of stamp for
+          second_week_* metrics. Tableau field second_week_dt.
+        granularity: day
+        dimension:
+          type: time
+          label: second_week_dt
+
+      - name: mid_created_date
+        description: >
+          Merchant account create date (day grain). Tenure context
+          only — not a WBR cohort filter. Tableau field
+          mid_created_date.
+        granularity: day
+        dimension:
+          type: time
+          label: mid_created_date
+
+      - name: left_category
+        description: >
+          Ancestor taxonomy category_path (taxonomy2) from
+          wish_product_categories via listing leaf category →
+          ancestor_id. Tableau field left_category.
+        dimension:
+          type: categorical
+          label: left_category
+
+      - name: image_url
+        description: >
+          Product image URL —
+          concat('https://contestimg.wish.com/api/webimage/',
+          product_id, '-original.jpg'). Tableau field image_url.
+        dimension:
+          type: categorical
+          label: image_url
+
+      - name: wss_tier
+        description: >
+          First-week Wish Seller Standard tier. Tableau field
+          wss_tier.
+        dimension:
+          type: categorical
+          label: wss_tier
+
+      - name: second_week_wss_tier
+        description: >
+          Follow-up-week Wish Seller Standard tier. Tableau field
+          second_week_wss_tier.
+        dimension:
+          type: categorical
+          label: second_week_wss_tier
+
+      - name: suspected_country
+        description: >
+          Merchant suspected country code. Tableau field
+          suspected_country.
+        dimension:
+          type: categorical
+          label: suspected_country
+
+      - name: gmv
+        description: >
+          First-week GMV for the product over [dt-6, dt]. Pre-
+          aggregated at product-week grain.
+
+      - name: orders
+        description: First-week distinct order count at product-week grain.
+
+      - name: quantity
+        description: First-week units sold at product-week grain.
+
+      - name: unique_buyer
+        description: >
+          First-week distinct buyers per product. Summing across
+          products double-counts buyers on several listings.
+
+      - name: impressions
+        description: First-week product impressions at product-week grain.
+
+      - name: clicks
+        description: First-week product views / clicks at product-week grain.
+
+      - name: add_to_carts
+        description: First-week add-to-carts at product-week grain.
+
+      - name: second_week_gmv
+        description: >
+          Follow-up-week GMV over [second_week_dt-6, second_week_dt].
+
+      - name: second_week_orders
+        description: Follow-up-week distinct order count.
+
+      - name: second_week_quantity
+        description: Follow-up-week units sold.
+
+      - name: second_week_unique_buyer
+        description: >
+          Follow-up-week distinct buyers per product. Summing
+          double-counts across listings.
+
+      - name: second_week_impressions
+        description: Follow-up-week impressions.
+
+      - name: second_week_clicks
+        description: Follow-up-week product views / clicks.
+
+      - name: second_week_add_to_carts
+        description: Follow-up-week add-to-carts.
+
+      - name: mqs
+        description: >
+          First-week Merchant Quality Score snapshot (NULL for some
+          early-stage merchants).
+
+      - name: second_week_mqs
+        description: Follow-up-week Merchant Quality Score snapshot.
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of first-week GMV at product-week grain. Catalog gmv.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: orders
+        description: >
+          Sum of first-week order counts at product-week grain.
+          Catalog orders.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of first-week units sold. Catalog quantity.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: unique_buyer
+        type: simple
+        label: unique_buyer
+        description: >
+          Sum of per-product first-week distinct-buyer counts.
+          Catalog unique_buyer. Buyer-listing pairs when summed.
+        agg: sum
+        expr: unique_buyer
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: impressions
+        description: >
+          Sum of first-week impressions. Catalog impressions.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: clicks
+        type: simple
+        label: clicks
+        description: >
+          Sum of first-week clicks / product views. Catalog clicks.
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: add_to_carts
+        type: simple
+        label: add_to_carts
+        description: >
+          Sum of first-week add-to-carts. Catalog add_to_carts.
+        agg: sum
+        expr: add_to_carts
+        fill_nulls_with: 0
+
+      - name: second_week_gmv
+        type: simple
+        label: second_week_gmv
+        description: >
+          Sum of follow-up-week GMV. Catalog second_week_gmv.
+        agg: sum
+        expr: second_week_gmv
+        fill_nulls_with: 0
+
+      - name: second_week_orders
+        type: simple
+        label: second_week_orders
+        description: >
+          Sum of follow-up-week order counts. Catalog
+          second_week_orders.
+        agg: sum
+        expr: second_week_orders
+        fill_nulls_with: 0
+
+      - name: second_week_quantity
+        type: simple
+        label: second_week_quantity
+        description: >
+          Sum of follow-up-week units sold. Catalog
+          second_week_quantity.
+        agg: sum
+        expr: second_week_quantity
+        fill_nulls_with: 0
+
+      - name: second_week_unique_buyer
+        type: simple
+        label: second_week_unique_buyer
+        description: >
+          Sum of per-product follow-up-week distinct-buyer counts.
+          Catalog second_week_unique_buyer. Buyer-listing pairs when
+          summed.
+        agg: sum
+        expr: second_week_unique_buyer
+        fill_nulls_with: 0
+
+      - name: second_week_impressions
+        type: simple
+        label: second_week_impressions
+        description: >
+          Sum of follow-up-week impressions. Catalog
+          second_week_impressions.
+        agg: sum
+        expr: second_week_impressions
+        fill_nulls_with: 0
+
+      - name: second_week_clicks
+        type: simple
+        label: second_week_clicks
+        description: >
+          Sum of follow-up-week clicks. Catalog second_week_clicks.
+        agg: sum
+        expr: second_week_clicks
+        fill_nulls_with: 0
+
+      - name: second_week_add_to_carts
+        type: simple
+        label: second_week_add_to_carts
+        description: >
+          Sum of follow-up-week add-to-carts. Catalog
+          second_week_add_to_carts.
+        agg: sum
+        expr: second_week_add_to_carts
+        fill_nulls_with: 0
+
+      - name: mqs
+        type: simple
+        label: mqs
+        description: >
+          Average first-week Merchant Quality Score. Catalog mqs.
+          NULL rows excluded from the average.
+        agg: average
+        expr: mqs
+
+      - name: second_week_mqs
+        type: simple
+        label: second_week_mqs
+        description: >
+          Average follow-up-week Merchant Quality Score. Catalog
+          second_week_mqs.
+        agg: average
+        expr: second_week_mqs
+
+      - name: clicks_wow
+        type: derived
+        label: Clicks WoW
+        description: >
+          (second_week_clicks - clicks) / clicks. Catalog Clicks WoW.
+          NULL when first-week clicks baseline is 0.
+        expr: (second_week_clicks - clicks) / nullif(clicks, 0)
+        input_metrics:
+          - name: second_week_clicks
+          - name: clicks
+
+      - name: gmv_wow
+        type: derived
+        label: GMV WoW
+        description: >
+          (second_week_gmv - gmv) / gmv. Catalog GMV WoW. NULL when
+          first-week gmv baseline is 0.
+        expr: (second_week_gmv - gmv) / nullif(gmv, 0)
+        input_metrics:
+          - name: second_week_gmv
+          - name: gmv
+
+      - name: imp_wow
+        type: derived
+        label: Imp WoW
+        description: >
+          (second_week_impressions - impressions) / impressions.
+          Catalog Imp WoW. NULL when first-week impressions baseline
+          is 0.
+        expr: >
+          (second_week_impressions - impressions)
+          / nullif(impressions, 0)
+        input_metrics:
+          - name: second_week_impressions
+          - name: impressions

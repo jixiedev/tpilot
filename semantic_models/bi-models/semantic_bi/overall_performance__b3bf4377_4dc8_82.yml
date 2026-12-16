@@ -1,0 +1,377 @@
+version: 2
+
+models:
+  - name: overall_performance__b3bf4377_4dc8_82
+    description: >
+      Tableau Custom SQL datasource for Growth DS / DE Postcard Campaign
+      Dashboard: overall performance by postcard experiment bucket (users,
+      funnel, GMV, lifetime GMV). Catalog view.sql drives from
+      test.DE_postcards_users_0622 and rolls to bucket; this logical view
+      keeps user grain over order_level / fct_dau / fct_transaction_variations
+      refs and documents the missing cohort table as a parity gap.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: DE Postcard Campaign Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,7143f74e-f6aa-256e-323a-9724df5b71bf,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/de_postcard_campaign_dashboard/overall_performance__b3bf4377_4dc8_82.json
+          physical_tables:
+            - bi.order_level
+            - core_data.fct_dau
+            - core_data.fct_transaction_variations
+          hive_models:
+            - order_level
+            - fct_dau
+            - fct_transaction_variations
+        timezone: America/Los_Angeles
+        grain: >
+          One row per approximated campaign user (user_id). Catalog view.sql
+          is one row per bucket after COUNT DISTINCT / SUM / AVG; MetricFlow
+          group-by bucket reproduces that rollup once bucket is populated.
+        usage: >
+          Query-time group-by: bucket (and metric_time / campaign_start_dt).
+          Sum / count_distinct / average metrics match Custom SQL at bucket
+          grain. After a Hive wrapper for test.DE_postcards_users_0622
+          exists, re-author the users CTE for true cohort membership and
+          experiment buckets.
+        query_time_group_by:
+          - bucket
+          - campaign_start_dt
+        parity_notes:
+          - >
+            view.sql CTEs from test.DE_postcards_users_0622 (user_id, bucket).
+            That table is not in catalog physical_tables, has no Hive wrapper
+            under semantic_layer/models/hive/test/, and is not in sources.yml,
+            so it cannot be ref()'d. Approximated with distinct
+            order_level.user_id where dt >= date '2023-07-06'; bucket is
+            always NULL. Cohort-only users without orders are absent;
+            denominators are not the true postcard cohort.
+          - >
+            Preserved campaign-start predicates order_level.dt >=
+            '2023-07-06' and fct_dau.dt >= '2023-07-06' from Custom SQL JOIN
+            ON as view-definition windows (same as sibling transaction_details).
+          - >
+            Preserved lifetime_gmv_0528 CASE cutoff
+            fct_transaction_variations.dt <= '2023-05-28' and INNER JOIN
+            lifetime CTE (users without variation rows get NULL lifetime
+            measures; AVG ignores nulls, matching view.sql).
+          - >
+            Finer grain than catalog GROUP BY bucket so MetricFlow can roll
+            up; count_distinct user_id / sum / average match Custom SQL
+            measures when grouped by bucket.
+          - >
+            Catalog output has no time column. Synthetic campaign_start_dt
+            = date '2023-07-06' (campaign-start window) is the MetricFlow
+            agg_time_dimension at day grain.
+          - >
+            Wish Cash Incentive CASE on bucket matches catalog bound_formula;
+            with NULL bucket the incentive is always 0 until the cohort
+            wrapper exists.
+          - >
+            "(GMV - Wish Cash Incentive) per Buyer" uses formula
+            [GMV per Buyer] - [Wish Cash Incentive]. Catalog bound_formula
+            "(GMV/users_with_txn) - bucket" looks like an extract error;
+            implemented as derived gmv_per_buyer - wish_cash_incentive.
+    semantic_model:
+      enabled: true
+      name: overall_performance_b3bf4377_4dc8_82
+    agg_time_dimension: campaign_start_dt
+    primary_entity: postcard_overall_performance_user
+
+    columns:
+      - name: user_id
+        description: >
+          Buyer user id. Catalog cohort key from
+          test.DE_postcards_users_0622; here distinct order_level.user_id
+          after the campaign-start filter (parity gap).
+        entity:
+          type: foreign
+          name: user
+          description: Distinct key for Users / Buyers / funnel user counts.
+
+      - name: bucket
+        description: >
+          Postcard experiment bucket from test.DE_postcards_users_0622.
+          Always NULL until that Hive wrapper exists (parity gap).
+        dimension:
+          type: categorical
+          label: Bucket
+
+      - name: campaign_start_dt
+        description: >
+          Synthetic MetricFlow time anchor = campaign-start date
+          2023-07-06 from Custom SQL join windows. Catalog view has no
+          time column. Day grain; default metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: Campaign Start Date
+
+      - name: has_impressions
+        description: >
+          1 when num_impressions >= 1; else 0. Filter helper for
+          Users_with_impressions (view.sql COUNT DISTINCT CASE).
+        dimension:
+          type: categorical
+          label: Has impressions
+
+      - name: has_clicks
+        description: >
+          1 when num_clicks >= 1; else 0. Filter helper for
+          Users_with_clicks.
+        dimension:
+          type: categorical
+          label: Has clicks
+
+      - name: has_a2c
+        description: >
+          1 when num_a2c_actions >= 1; else 0. Filter helper for
+          Users_with_a2c.
+        dimension:
+          type: categorical
+          label: Has A2C
+
+      - name: has_txn
+        description: >
+          1 when num_txn >= 1; else 0. Filter helper for Buyers
+          (users_with_txn).
+        dimension:
+          type: categorical
+          label: Has txn
+
+      - name: num_impressions
+        description: >
+          Per-user sum of fct_dau.num_impressions for dt >= 2023-07-06.
+
+      - name: num_clicks
+        description: >
+          Per-user sum of fct_dau.num_clicks for dt >= 2023-07-06.
+
+      - name: num_a2c_actions
+        description: >
+          Per-user sum of fct_dau.num_a2c_actions for dt >= 2023-07-06.
+
+      - name: num_txn
+        description: >
+          Per-user COUNT DISTINCT order_level.transaction_id for
+          dt >= 2023-07-06.
+
+      - name: gmv
+        description: >
+          Per-user SUM(order_level.gmv) for dt >= 2023-07-06.
+
+      - name: lifetime_gmv
+        description: >
+          Per-user SUM(gmv_variation) from fct_transaction_variations
+          (INNER JOIN lifetime CTE). NULL when user has no variation rows.
+
+      - name: lifetime_gmv_0528
+        description: >
+          Per-user SUM(gmv_variation) where dt <= 2023-05-28. NULL when
+          user has no variation rows.
+
+      - name: wish_cash_incentive
+        description: >
+          Tableau Wish Cash Incentive CASE on bucket (A5/B5→5, A10/B10→10,
+          else 0). Always 0 while bucket is NULL (parity gap).
+
+    metrics:
+      - name: users
+        type: simple
+        label: Users
+        description: >
+          COUNT DISTINCT user_id (view.sql num_users_matched). Catalog
+          field Users.
+        agg: count_distinct
+        expr: user_id
+
+      - name: users_with_impressions
+        type: simple
+        label: Users_with_impressions
+        description: >
+          Distinct users with num_impressions >= 1 (view.sql
+          users_with_impressions).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('postcard_overall_performance_user__has_impressions') }} = 1"
+
+      - name: total_impressions
+        type: simple
+        label: Total Impressions
+        description: Sum of per-user num_impressions (view.sql total_impressions).
+        agg: sum
+        expr: num_impressions
+        fill_nulls_with: 0
+
+      - name: users_with_clicks
+        type: simple
+        label: Users_with_clicks
+        description: >
+          Distinct users with num_clicks >= 1 (view.sql users_with_clicks).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('postcard_overall_performance_user__has_clicks') }} = 1"
+
+      - name: total_clicks
+        type: simple
+        label: Total Clicks
+        description: Sum of per-user num_clicks (view.sql total_clicks).
+        agg: sum
+        expr: num_clicks
+        fill_nulls_with: 0
+
+      - name: users_with_a2c
+        type: simple
+        label: Users_with_a2c
+        description: >
+          Distinct users with num_a2c_actions >= 1 (view.sql
+          users_with_a2c).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('postcard_overall_performance_user__has_a2c') }} = 1"
+
+      - name: total_a2c_actions
+        type: simple
+        label: Total A2C Actions
+        description: >
+          Sum of per-user num_a2c_actions (view.sql total_a2c_actions).
+        agg: sum
+        expr: num_a2c_actions
+        fill_nulls_with: 0
+
+      - name: buyers
+        type: simple
+        label: Buyers
+        description: >
+          Distinct users with num_txn >= 1 (view.sql users_with_txn;
+          catalog field Buyers).
+        agg: count_distinct
+        expr: user_id
+        filter: "{{ Dimension('postcard_overall_performance_user__has_txn') }} = 1"
+
+      - name: transactions
+        type: simple
+        label: Transactions
+        description: Sum of per-user num_txn (view.sql num_txn).
+        agg: sum
+        expr: num_txn
+        fill_nulls_with: 0
+
+      - name: total_gmv
+        type: simple
+        label: Total GMV
+        description: Sum of per-user gmv (view.sql GMV).
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: average_lifetime_gmv
+        type: simple
+        label: Average Lifetime GMV
+        description: >
+          AVG(lifetime_gmv) over users with lifetime CTE rows (view.sql
+          avg_lifetime_gmv; AVG ignores nulls).
+        agg: average
+        expr: lifetime_gmv
+
+      - name: lifetime_gmv_0528
+        type: simple
+        label: lifetime_gmv_0528
+        description: >
+          AVG(lifetime_gmv_0528) over users with lifetime CTE rows
+          (view.sql avg of lifetime_gmv_0528).
+        agg: average
+        expr: lifetime_gmv_0528
+
+      - name: wish_cash_incentive
+        type: simple
+        label: Wish Cash Incentive
+        description: >
+          CASE bucket incentive amount (A5/B5→5, A10/B10→10, else 0).
+          Max/constant within a bucket group-by.
+        agg: max
+        expr: wish_cash_incentive
+
+      - name: app_open_rate
+        type: ratio
+        label: APP Open Rate
+        description: users_with_impressions / users.
+        numerator: users_with_impressions
+        denominator: users
+
+      - name: click_rate
+        type: ratio
+        label: Click Rate
+        description: users_with_clicks / users_with_impressions.
+        numerator: users_with_clicks
+        denominator: users_with_impressions
+
+      - name: a2c_rate
+        type: ratio
+        label: A2C Rate
+        description: users_with_a2c / users_with_clicks.
+        numerator: users_with_a2c
+        denominator: users_with_clicks
+
+      - name: a2c_cvr
+        type: ratio
+        label: A2C CVR
+        description: buyers / users_with_a2c.
+        numerator: buyers
+        denominator: users_with_a2c
+
+      - name: overall_cvr
+        type: ratio
+        label: Overall CVR
+        description: buyers / users.
+        numerator: buyers
+        denominator: users
+
+      - name: atv
+        type: ratio
+        label: ATV
+        description: total_gmv / transactions.
+        numerator: total_gmv
+        denominator: transactions
+
+      - name: gmv_per_buyer
+        type: ratio
+        label: GMV per Buyer
+        description: total_gmv / buyers.
+        numerator: total_gmv
+        denominator: buyers
+
+      - name: gmv_per_user
+        type: ratio
+        label: GMV per User
+        description: total_gmv / users.
+        numerator: total_gmv
+        denominator: users
+
+      - name: transactions_per_buyer
+        type: ratio
+        label: Transactions per Buyer
+        description: transactions / buyers.
+        numerator: transactions
+        denominator: buyers
+
+      - name: transactions_per_user
+        type: ratio
+        label: Transactions per User
+        description: transactions / users.
+        numerator: transactions
+        denominator: users
+
+      - name: gmv_minus_wish_cash_incentive_per_buyer
+        type: derived
+        label: (GMV - Wish Cash Incentive) per Buyer
+        description: >
+          [GMV per Buyer] - [Wish Cash Incentive]. Catalog formula;
+          bound_formula "(GMV/users_with_txn) - bucket" treated as extract
+          error.
+        expr: gmv_per_buyer - wish_cash_incentive
+        input_metrics:
+          - name: gmv_per_buyer
+          - name: wish_cash_incentive

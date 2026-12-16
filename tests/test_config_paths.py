@@ -65,9 +65,33 @@ def test_semantic_toml_from_config_dir(custom_config_dir):
 def test_semantic_defaults():
     semantic_config.get_semantic_config.cache_clear()
     assert metrics.models_dir() == PROJECT_ROOT / "semantic_models"
-    assert metrics.assign_path() == PROJECT_ROOT / "config/metrics/root_member_assign.json"
-    assert metrics.roots_path().is_file()
-    assert any(metrics.models_dir().glob("*/*.yml"))
+    assert metrics.catalog_names() == ["default"]
+    assert metrics.active_catalog() == "default"
+    (files,) = metrics.catalog_files()
+    assert files.assign == PROJECT_ROOT / "config/metrics/root_member_assign.json"
+    assert files.root.is_file() and files.member.is_file()
+    assert any(metrics.models_dir().glob("*/*/*.yml"))
+
+
+def test_semantic_without_named_catalogs_uses_the_three_files(custom_config_dir):
+    """A semantic.toml without [metric_catalogs] (the k8s copy) has one catalog: the three files."""
+    custom_config_dir.mkdir()
+    (custom_config_dir / "semantic.toml").write_text('metric_root = "/cfg/roots.csv"\n')
+    paths = semantic_config.get_semantic_paths()
+    assert list(paths.catalogs) == [semantic_config.DEFAULT_CATALOG]
+    assert paths.default_catalog == semantic_config.DEFAULT_CATALOG
+    (files,) = paths.catalogs[semantic_config.DEFAULT_CATALOG]
+    assert str(files.root) == "/cfg/roots.csv"
+    assert files.member == PROJECT_ROOT / "config/metrics/root_member.csv"
+
+
+def test_semantic_rejects_unknown_default_catalog(custom_config_dir):
+    custom_config_dir.mkdir()
+    (custom_config_dir / "semantic.toml").write_text(
+        'metric_catalog = "nope"\n[metric_catalogs]\nbase = ["config/metrics"]\n'
+    )
+    with pytest.raises(ValueError, match="nope"):
+        semantic_config.get_semantic_paths()
 
 
 def test_metric_catalog_reads_configured_files(custom_config_dir, tmp_path):
@@ -76,11 +100,11 @@ def test_metric_catalog_reads_configured_files(custom_config_dir, tmp_path):
     header = (PROJECT_ROOT / "config/metrics/final_root.csv").read_text(encoding="utf-8").splitlines()[0]
     roots.write_text(header + "\n", encoding="utf-8")  # header only -> no roots
     (custom_config_dir / "semantic.toml").write_text(f'metric_root = "{roots}"\n')
-    metrics.load_roots.cache_clear()
+    metrics.clear_catalog_cache()
     try:
         assert metrics.load_roots() == {}
     finally:
-        metrics.load_roots.cache_clear()
+        metrics.clear_catalog_cache()
 
 
 def test_copied_config_dir_is_self_contained(custom_config_dir):

@@ -1,0 +1,593 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__b9f3170b_49de_89
+    description: >
+      Click traffic analysis channel-funnel logical view (Growth DS /
+      click_traffic_analysis / Custom SQL Query). One row per
+      dt × user_type × client × is_good_dau with pre-aggregated
+      count-distinct channel users (organic, perf ads, noti, email,
+      affiliate, SEO) for click / inapp-click / a2c / buyer funnels
+      from bi.user_dt.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: click_traffic_analysis
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ef3d213a-fc81-c931-37c2-ca3869b414e7,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/click_traffic_analysis/custom_sql_query_sweeper__b9f3170b_49de_89.json
+          physical_tables:
+            - bi.user_dt
+          hive_models:
+            - user_dt
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, user_type, client, is_good_dau) after
+          count(distinct user_id) channel-funnel aggregates. Matches
+          catalog view.sql CTE daily_click_users_funnel.
+        usage: >
+          Group by metric_time / dt plus user_type, client, and/or
+          is_good_dau. Channel metrics are SUM of pre-aggregated
+          daily distinct-user counts; SUM across days is user-days
+          (same as Tableau SUM on the extract), not unique users over
+          a multi-day range. Apply extract lower bound at query time.
+        query_time_filters:
+          - "dt >= date '2023-06-01' (catalog extract lower bound; not baked)"
+        query_time_group_by:
+          - dt
+          - user_type
+          - client
+          - is_good_dau
+        query_time_measures:
+          - "Affiliate/Email/Organic/Perf Ads [7d] FIXED LOD fields: MetricFlow recomputes at query grain; Tableau {FIXED [dt]: ...} holds the day-level value across other dims — exact only when the query is already at dt (or dt alone)."
+        parity_notes:
+          - "Matched view.sql pre-aggregation: count(distinct user_id) channel funnels at dt × user_type × client × is_good_dau."
+          - "Omitted dt >= '2023-06-01' (extract window → query-time)."
+          - "Omitted ORDER BY 1,2 (presentation-only)."
+          - "Commented catalog filters (user_type/client != unknown; client IN list) left inactive."
+          - "is_good_dau is the view.sql string CASE on num_a2c_actions+num_clicks, not Hive numeric is_good_dau."
+          - "user_type collapses non-Registered to Guest; client maps ipadapp → iosapp."
+          - "Bare catalog measures (e.g. affiliate_a2c_users) share the same SUM metric as named fields (Affiliate A2C Users)."
+          - "[7d] FIXED LOD metrics use the same sum/ratio as the non-FIXED fields; day-fixed Tableau LOD is approximate in MetricFlow."
+          - "email_click_users / noti_click_users may collide with mde hive metrics — run review.prompt if dbt parse reports duplicates."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_b9f3170b_49de_89
+    agg_time_dimension: dt
+    primary_entity: click_traffic_funnel_day
+
+    columns:
+      - name: dt
+        description: >
+          DAU activity calendar day from bi.user_dt (view.sql dt).
+          Grain is day.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: user_type
+        description: >
+          Registered when user_type = 'Registered', else Guest
+          (collapses unknown into Guest, matching view.sql).
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: client
+        description: >
+          Client / platform with ipadapp remapped to iosapp
+          (view.sql CASE).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: is_good_dau
+        description: >
+          'Good DAU' when num_a2c_actions + num_clicks > 0, else
+          'Not Good DAU' (view.sql string CASE).
+        dimension:
+          type: categorical
+          label: is_good_dau
+
+      - name: no_channel_aka_organic_click_users
+        description: >
+          Distinct users with num_user_touches = 0 (organic / no
+          channel click users) at view grain.
+      - name: no_channel_aka_organic_inapp_click_users
+        description: >
+          Distinct organic users with num_clicks > 0 at view grain.
+      - name: no_channel_aka_organic_a2c_users
+        description: >
+          Distinct organic users with num_a2c_actions > 0 at view grain.
+      - name: no_channel_aka_organic_buyers
+        description: >
+          Distinct organic users with is_buyer = 1 at view grain.
+      - name: perf_ads_click_users
+        description: >
+          Distinct users with performance_ad_click_volume > 0 at view grain.
+      - name: perf_ads_inapp_click_users
+        description: >
+          Distinct perf-ads users with num_clicks > 0 at view grain.
+      - name: perf_ads_a2c_users
+        description: >
+          Distinct perf-ads users with num_a2c_actions > 0 at view grain.
+      - name: perf_ads_buyers
+        description: >
+          Distinct perf-ads users with is_buyer = 1 at view grain.
+      - name: noti_click_users
+        description: >
+          Distinct users with noti_click_volume > 0 at view grain.
+      - name: noti_inapp_click_users
+        description: >
+          Distinct noti users with num_clicks > 0 at view grain.
+      - name: noti_a2c_users
+        description: >
+          Distinct noti users with num_a2c_actions > 0 at view grain.
+      - name: noti_buyers
+        description: >
+          Distinct noti users with is_buyer = 1 at view grain.
+      - name: email_click_users
+        description: >
+          Distinct users with email_click_volume > 0 at view grain.
+      - name: email_inapp_click_users
+        description: >
+          Distinct email users with num_clicks > 0 at view grain.
+      - name: email_a2c_users
+        description: >
+          Distinct email users with num_a2c_actions > 0 at view grain.
+      - name: email_buyers
+        description: >
+          Distinct email users with is_buyer = 1 at view grain.
+      - name: affiliate_click_users
+        description: >
+          Distinct users with affiliate_click_volume > 0 at view grain.
+      - name: affiliate_inapp_click_users
+        description: >
+          Distinct affiliate users with num_clicks > 0 at view grain.
+      - name: affiliate_a2c_users
+        description: >
+          Distinct affiliate users with num_a2c_actions > 0 at view grain.
+      - name: affiliate_buyers
+        description: >
+          Distinct affiliate users with is_buyer = 1 at view grain.
+      - name: seo_click_users
+        description: >
+          Distinct users with seo_click_volume > 0 at view grain.
+      - name: seo_inapp_click_users
+        description: >
+          Distinct SEO users with num_clicks > 0 at view grain.
+      - name: seo_a2c_users
+        description: >
+          Distinct SEO users with num_a2c_actions > 0 at view grain.
+      - name: seo_buyers
+        description: >
+          Distinct SEO users with is_buyer = 1 at view grain.
+
+    metrics:
+      # --- Organic (no channel) ---
+      - name: no_channel_aka_organic_click_users
+        type: simple
+        label: Organic Channel Users
+        description: >
+          SUM of pre-aggregated organic click users (also bare
+          no_channel_aka_organic_click_users).
+        agg: sum
+        expr: no_channel_aka_organic_click_users
+        fill_nulls_with: 0
+
+      - name: no_channel_aka_organic_inapp_click_users
+        type: simple
+        label: Organic Inapp Click Users
+        description: >
+          SUM of pre-aggregated organic inapp click users.
+        agg: sum
+        expr: no_channel_aka_organic_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: no_channel_aka_organic_a2c_users
+        type: simple
+        label: Organic A2C Users
+        description: >
+          SUM of pre-aggregated organic a2c users.
+        agg: sum
+        expr: no_channel_aka_organic_a2c_users
+        fill_nulls_with: 0
+
+      - name: no_channel_aka_organic_buyers
+        type: simple
+        label: Organic Buyers
+        description: >
+          SUM of pre-aggregated organic buyers.
+        agg: sum
+        expr: no_channel_aka_organic_buyers
+        fill_nulls_with: 0
+
+      - name: organic_channel_users_a2c_rate
+        type: ratio
+        label: Organic Channel Users A2C Rate
+        description: Organic A2C Users / Organic Channel Users.
+        numerator: no_channel_aka_organic_a2c_users
+        denominator: no_channel_aka_organic_click_users
+
+      - name: organic_channel_users_cvr
+        type: ratio
+        label: Organic Channel Users CVR
+        description: Organic Buyers / Organic Channel Users.
+        numerator: no_channel_aka_organic_buyers
+        denominator: no_channel_aka_organic_click_users
+
+      - name: organic_channel_users_inapp_click_rate
+        type: ratio
+        label: Organic Channel Users Inapp Click Rate
+        description: Organic Inapp Click Users / Organic Channel Users.
+        numerator: no_channel_aka_organic_inapp_click_users
+        denominator: no_channel_aka_organic_click_users
+
+      - name: organic_a2c_rate_7d
+        type: ratio
+        label: Organic A2C Rate [7d]
+        description: >
+          Tableau {FIXED [dt]: Organic Channel Users A2C Rate}. Same
+          ratio; FIXED LOD is approximate in MetricFlow.
+        numerator: no_channel_aka_organic_a2c_users
+        denominator: no_channel_aka_organic_click_users
+
+      - name: organic_a2c_users_7d
+        type: simple
+        label: Organic A2C Users [7d]
+        description: >
+          Tableau {FIXED [dt]: Organic A2C Users}. Same SUM; FIXED LOD
+          approximate.
+        agg: sum
+        expr: no_channel_aka_organic_a2c_users
+        fill_nulls_with: 0
+
+      - name: organic_cvr_7d
+        type: ratio
+        label: Organic CVR [7d]
+        description: >
+          Tableau {FIXED [dt]: Organic Channel Users CVR}. Same ratio;
+          FIXED LOD approximate.
+        numerator: no_channel_aka_organic_buyers
+        denominator: no_channel_aka_organic_click_users
+
+      - name: organic_click_users_7d
+        type: simple
+        label: Organic Click Users [7d]
+        description: >
+          Tableau {FIXED [dt]: Organic Channel Users}. Same SUM; FIXED
+          LOD approximate.
+        agg: sum
+        expr: no_channel_aka_organic_click_users
+        fill_nulls_with: 0
+
+      # --- Performance Ads ---
+      - name: perf_ads_click_users
+        type: simple
+        label: Perf Ads Channel Users
+        description: >
+          SUM of pre-aggregated perf ads click users (also bare
+          perf_ads_click_users).
+        agg: sum
+        expr: perf_ads_click_users
+        fill_nulls_with: 0
+
+      - name: perf_ads_inapp_click_users
+        type: simple
+        label: Perf Ads Inapp Click Users
+        description: SUM of pre-aggregated perf ads inapp click users.
+        agg: sum
+        expr: perf_ads_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: perf_ads_a2c_users
+        type: simple
+        label: Perf Ads A2C Users
+        description: SUM of pre-aggregated perf ads a2c users.
+        agg: sum
+        expr: perf_ads_a2c_users
+        fill_nulls_with: 0
+
+      - name: perf_ads_buyers
+        type: simple
+        label: Perf Ads Buyers
+        description: SUM of pre-aggregated perf ads buyers.
+        agg: sum
+        expr: perf_ads_buyers
+        fill_nulls_with: 0
+
+      - name: perf_ads_channel_users_a2c_rate
+        type: ratio
+        label: Perf Ads Channel Users A2C Rate
+        description: Perf Ads A2C Users / Perf Ads Channel Users.
+        numerator: perf_ads_a2c_users
+        denominator: perf_ads_click_users
+
+      - name: perf_ads_channel_users_cvr
+        type: ratio
+        label: Perf Ads Channel Users CVR
+        description: Perf Ads Buyers / Perf Ads Channel Users.
+        numerator: perf_ads_buyers
+        denominator: perf_ads_click_users
+
+      - name: perf_ads_channel_users_inapp_click_rate
+        type: ratio
+        label: Perf Ads Channel Users Inapp Click Rate
+        description: Perf Ads Inapp Click Users / Perf Ads Channel Users.
+        numerator: perf_ads_inapp_click_users
+        denominator: perf_ads_click_users
+
+      - name: perf_ads_cvr_7d
+        type: ratio
+        label: Perf Ads CVR [7d]
+        description: >
+          Tableau {FIXED [dt]: Perf Ads Channel Users CVR}. Same ratio;
+          FIXED LOD approximate.
+        numerator: perf_ads_buyers
+        denominator: perf_ads_click_users
+
+      - name: perf_ads_click_users_7d
+        type: simple
+        label: Perf Ads Click Users [7d]
+        description: >
+          Tableau {FIXED [dt]: Perf Ads Channel Users}. Same SUM; FIXED
+          LOD approximate.
+        agg: sum
+        expr: perf_ads_click_users
+        fill_nulls_with: 0
+
+      # --- Push Noti ---
+      - name: noti_click_users
+        type: simple
+        label: Noti Channel Users
+        description: >
+          SUM of pre-aggregated noti click users (also bare
+          noti_click_users).
+        agg: sum
+        expr: noti_click_users
+        fill_nulls_with: 0
+
+      - name: noti_inapp_click_users
+        type: simple
+        label: Noti Inapp Click Users
+        description: SUM of pre-aggregated noti inapp click users.
+        agg: sum
+        expr: noti_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: noti_a2c_users
+        type: simple
+        label: Noti A2C Users
+        description: SUM of pre-aggregated noti a2c users.
+        agg: sum
+        expr: noti_a2c_users
+        fill_nulls_with: 0
+
+      - name: noti_buyers
+        type: simple
+        label: Noti Buyers
+        description: SUM of pre-aggregated noti buyers.
+        agg: sum
+        expr: noti_buyers
+        fill_nulls_with: 0
+
+      - name: noti_channel_users_a2c_rate
+        type: ratio
+        label: Noti Channel Users A2C Rate
+        description: Noti A2C Users / Noti Channel Users.
+        numerator: noti_a2c_users
+        denominator: noti_click_users
+
+      - name: noti_channel_users_cvr
+        type: ratio
+        label: Noti Channel Users CVR
+        description: Noti Buyers / Noti Channel Users.
+        numerator: noti_buyers
+        denominator: noti_click_users
+
+      - name: noti_channel_users_inapp_click_rate
+        type: ratio
+        label: Noti Channel Users Inapp Click Rate
+        description: Noti Inapp Click Users / Noti Channel Users.
+        numerator: noti_inapp_click_users
+        denominator: noti_click_users
+
+      # --- Email ---
+      - name: email_click_users
+        type: simple
+        label: Email Channel Users
+        description: >
+          SUM of pre-aggregated email click users (also bare
+          email_click_users).
+        agg: sum
+        expr: email_click_users
+        fill_nulls_with: 0
+
+      - name: email_inapp_click_users
+        type: simple
+        label: Email Inapp Click Users
+        description: SUM of pre-aggregated email inapp click users.
+        agg: sum
+        expr: email_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: email_a2c_users
+        type: simple
+        label: Email A2C Users
+        description: SUM of pre-aggregated email a2c users.
+        agg: sum
+        expr: email_a2c_users
+        fill_nulls_with: 0
+
+      - name: email_buyers
+        type: simple
+        label: Email Buyers
+        description: SUM of pre-aggregated email buyers.
+        agg: sum
+        expr: email_buyers
+        fill_nulls_with: 0
+
+      - name: email_channel_users_a2c_rate
+        type: ratio
+        label: Email Channel Users A2C Rate
+        description: Email A2C Users / Email Channel Users.
+        numerator: email_a2c_users
+        denominator: email_click_users
+
+      - name: email_channel_users_cvr
+        type: ratio
+        label: Email Channel Users CVR
+        description: Email Buyers / Email Channel Users.
+        numerator: email_buyers
+        denominator: email_click_users
+
+      - name: email_channel_users_inapp_click_rate
+        type: ratio
+        label: Email Channel Users Inapp Click Rate
+        description: Email Inapp Click Users / Email Channel Users.
+        numerator: email_inapp_click_users
+        denominator: email_click_users
+
+      - name: email_a2c_rate_7d
+        type: ratio
+        label: Email A2C Rate [7d]
+        description: >
+          Tableau {FIXED [dt]: Email Channel Users A2C Rate}. Same
+          ratio; FIXED LOD approximate.
+        numerator: email_a2c_users
+        denominator: email_click_users
+
+      - name: email_click_users_7d
+        type: simple
+        label: Email Click Users [7d]
+        description: >
+          Tableau {FIXED [dt]: Email Channel Users}. Same SUM; FIXED
+          LOD approximate.
+        agg: sum
+        expr: email_click_users
+        fill_nulls_with: 0
+
+      # --- Affiliate ---
+      - name: affiliate_click_users
+        type: simple
+        label: Affiliate Channel Users
+        description: >
+          SUM of pre-aggregated affiliate click users (also bare
+          affiliate_click_users).
+        agg: sum
+        expr: affiliate_click_users
+        fill_nulls_with: 0
+
+      - name: affiliate_inapp_click_users
+        type: simple
+        label: Affiliate Inapp Click Users
+        description: SUM of pre-aggregated affiliate inapp click users.
+        agg: sum
+        expr: affiliate_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: affiliate_a2c_users
+        type: simple
+        label: Affiliate A2C Users
+        description: SUM of pre-aggregated affiliate a2c users.
+        agg: sum
+        expr: affiliate_a2c_users
+        fill_nulls_with: 0
+
+      - name: affiliate_buyers
+        type: simple
+        label: Affiliate Buyers
+        description: SUM of pre-aggregated affiliate buyers.
+        agg: sum
+        expr: affiliate_buyers
+        fill_nulls_with: 0
+
+      - name: affiliate_channel_users_a2c_rate
+        type: ratio
+        label: Affiliate Channel Users A2C Rate
+        description: Affiliate A2C Users / Affiliate Channel Users.
+        numerator: affiliate_a2c_users
+        denominator: affiliate_click_users
+
+      - name: affiliate_channel_users_cvr
+        type: ratio
+        label: Affiliate Channel Users CVR
+        description: Affiliate Buyers / Affiliate Channel Users.
+        numerator: affiliate_buyers
+        denominator: affiliate_click_users
+
+      - name: affiliate_channel_users_inapp_click_rate
+        type: ratio
+        label: Affiliate Channel Users Inapp Click Rate
+        description: >
+          Affiliate Inapp Click Users / Affiliate Channel Users.
+        numerator: affiliate_inapp_click_users
+        denominator: affiliate_click_users
+
+      - name: affiliate_a2c_rate_7d
+        type: ratio
+        label: Affiliate A2C Rate [7d]
+        description: >
+          Tableau {FIXED [dt]: Affiliate Channel Users A2C Rate}. Same
+          ratio; FIXED LOD approximate.
+        numerator: affiliate_a2c_users
+        denominator: affiliate_click_users
+
+      # --- SEO ---
+      - name: seo_click_users
+        type: simple
+        label: SEO Channel Users
+        description: >
+          SUM of pre-aggregated SEO click users (also bare
+          seo_click_users).
+        agg: sum
+        expr: seo_click_users
+        fill_nulls_with: 0
+
+      - name: seo_inapp_click_users
+        type: simple
+        label: SEO Inapp Click Users
+        description: SUM of pre-aggregated SEO inapp click users.
+        agg: sum
+        expr: seo_inapp_click_users
+        fill_nulls_with: 0
+
+      - name: seo_a2c_users
+        type: simple
+        label: SEO A2C Users
+        description: SUM of pre-aggregated SEO a2c users.
+        agg: sum
+        expr: seo_a2c_users
+        fill_nulls_with: 0
+
+      - name: seo_buyers
+        type: simple
+        label: SEO Buyers
+        description: SUM of pre-aggregated SEO buyers.
+        agg: sum
+        expr: seo_buyers
+        fill_nulls_with: 0
+
+      - name: seo_channel_users_a2c_rate
+        type: ratio
+        label: SEO Channel Users A2C Rate
+        description: SEO A2C Users / SEO Channel Users.
+        numerator: seo_a2c_users
+        denominator: seo_click_users
+
+      - name: seo_channel_users_cvr
+        type: ratio
+        label: SEO Channel Users CVR
+        description: SEO Buyers / SEO Channel Users.
+        numerator: seo_buyers
+        denominator: seo_click_users
+
+      - name: seo_channel_users_inapp_click_rate
+        type: ratio
+        label: SEO Channel Users Inapp Click Rate
+        description: SEO Inapp Click Users / SEO Channel Users.
+        numerator: seo_inapp_click_users
+        denominator: seo_click_users

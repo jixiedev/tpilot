@@ -1,0 +1,371 @@
+version: 2
+
+models:
+  - name: eligible_merchants_summary__b5a3466f_f1bd_4e
+    description: >
+      Eligible merchants MFP campaign summary for Tableau Supply Data /
+      MFP Tracking Dashboard Custom SQL Query. Logical view over
+      supply.merchant_quality_score (Platinum/Gold/Silver eligibility +
+      latest WSS/MQS), wish.dim_all_merchants (display_name, bd_rep), and
+      mfp.mfp_campaign_log (latest campaign state via MAX_BY, then per-
+      merchant COUNT DISTINCT by state / promotion_type). Grain is one row
+      per eligible merchant × MQS datestr from the unfiltered t4 join
+      (Custom SQL may fan out when multiple MQS snapshots exist).
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: "MFP Tracking Dashboard "
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,247636e8-548e-0682-35bc-719b8e5d8093,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/mfp_tracking_dashboard/eligible_merchants_summary__b5a3466f_f1bd_4e.json
+          physical_tables:
+            - mfp.mfp_campaign_log
+            - supply.merchant_quality_score
+            - wish.dim_all_merchants
+          hive_models:
+            - mfp_campaign_log
+            - merchant_quality_score
+            - wish__dim_all_merchants
+        grain: >
+          One row per Platinum/Gold/Silver merchant × merchant_quality_score
+          datestr after LEFT JOIN t4 (no datestr filter — same as view.sql).
+          Campaign metrics are pre-aggregated per merchant_id (COALESCE to 0
+          when no campaigns); they repeat across datestr fan-out rows.
+        usage: >
+          Group by metric_time__day (mqs_datestr) plus merchant_id,
+          display_name, bd_rep, latest_wss_tier. Sum pre-aggregated campaign
+          count columns and latest_mqs_score. Prefer grouping by merchant_id
+          (and optionally mqs_datestr) to avoid double-counting when MQS
+          has multiple datestr rows per merchant.
+        query_time_group_by:
+          - merchant_id
+          - display_name
+          - bd_rep
+          - latest_wss_tier
+          - mqs_datestr
+        parity_notes:
+          - >
+            Preserved eligible filter wss_tier IN ('Platinum','Gold','Silver')
+            with select distinct merchant_id from merchant_quality_score.
+          - >
+            Preserved LEFT JOIN dim_all_merchants for display_name / bd_rep;
+            INNER JOIN eligible_merchants when collapsing mfp_campaign_log
+            to latest state; LEFT JOIN campaign counts and MQS score.
+          - >
+            Campaign latest-state uses MAX_BY(..., log_time_sec) on Hive
+            wrapper columns (campaign_name, start_time_ts, end_time_ts,
+            approved_time_sec) — equivalent to Custom SQL MAX_BY on
+            name/time/from_unixtime(start_time|end_time).
+          - >
+            State/promotion CASE logic preserved: state 1 pending; state 3
+            and action != 'cancel' scheduled; state 2 + action cancel +
+            cancel_by 1 rejected / 2 cancelled; promotion_type 1 Discount /
+            2 Flash Sale.
+          - >
+            COALESCE(..., 0) on all campaign count columns preserved.
+          - >
+            Final MQS join has no datestr / latest-snapshot filter (as in
+            view.sql). Multiple datestr rows per merchant fan out and can
+            inflate SUM of campaign counts — query with merchant_id in
+            group-by or filter mqs_datestr for the intended batch.
+          - >
+            Added mqs_datestr = t4.datestr for MetricFlow agg_time_dimension
+            (day grain); not a catalog view.sql output column. Catalog
+            ORDER BY latest_mqs_score DESC omitted (views do not guarantee
+            order).
+          - >
+            Promotion Type Clean (CASE on promotion_type_string) is not
+            materializable: promotion_type_string is only in the inner
+            campaign-latest subquery, not in the merchant-grain SELECT.
+            Discount vs Flash Sale is already split into separate count
+            columns.
+          - >
+            View is pre-aggregated at merchant grain; MetricFlow metrics
+            are sum of those counts / scores (matches Tableau SUM on
+            extract measures).
+    semantic_model:
+      enabled: true
+      name: eligible_merchants_summary_b5a3466f_f1bd_4e
+    agg_time_dimension: mqs_datestr
+    primary_entity: eligible_merchant_mqs_row
+
+    columns:
+      - name: merchant_id
+        description: >
+          Wish merchant identifier for an MQS-eligible (Platinum/Gold/
+          Silver) merchant.
+        dimension:
+          type: categorical
+          label: Merchant ID
+
+      - name: mqs_datestr
+        description: >
+          MQS pipeline batch date from supply.merchant_quality_score
+          (t4.datestr). Default metric time at day grain; added for
+          MetricFlow (not in catalog view.sql SELECT). Fan-out key when
+          multiple snapshots exist per merchant.
+        granularity: day
+        dimension:
+          type: time
+          label: MQS datestr
+
+      - name: latest_wss_tier
+        description: >
+          WSS tier from the joined merchant_quality_score row (catalog
+          latest_wss_tier; not necessarily a max-datestr snapshot).
+        dimension:
+          type: categorical
+          label: WSS Tier Latest
+
+      - name: latest_mqs_score
+        description: >
+          MQS score from the joined merchant_quality_score row (catalog
+          latest_mqs_score).
+
+      - name: display_name
+        description: >
+          Merchant display name from wish.dim_all_merchants.
+        dimension:
+          type: categorical
+          label: Display Name
+
+      - name: bd_rep
+        description: >
+          BD representative from wish.dim_all_merchants.
+        dimension:
+          type: categorical
+          label: BD Rep
+
+      - name: total_campaigns_created
+        description: >
+          Pre-aggregated count(distinct campaign_id) for the merchant
+          (COALESCE 0).
+
+      - name: total_campaigns_pending
+        description: >
+          Pre-aggregated count(distinct campaign_id) where latest state = 1
+          (Pending).
+
+      - name: total_campaigns_scheduled
+        description: >
+          Pre-aggregated count(distinct campaign_id) where latest state = 3
+          and action != 'cancel'.
+
+      - name: total_campaigns_rejected
+        description: >
+          Pre-aggregated count(distinct campaign_id) where latest state = 2,
+          action = 'cancel', cancel_by = 1 (Wish reject).
+
+      - name: total_campaigns_cancelled
+        description: >
+          Pre-aggregated count(distinct campaign_id) where latest state = 2,
+          action = 'cancel', cancel_by = 2 (merchant cancel).
+
+      - name: total_campaigns_created_discount
+        description: >
+          Pre-aggregated count(distinct campaign_id) with promotion_type = 1
+          (Discount).
+
+      - name: total_campaigns_pending_discount
+        description: >
+          Pending Discount campaigns (state = 1, promotion_type = 1).
+
+      - name: total_campaigns_scheduled_discount
+        description: >
+          Scheduled Discount campaigns (state = 3, action != cancel,
+          promotion_type = 1).
+
+      - name: total_campaigns_rejected_discount
+        description: >
+          Rejected Discount campaigns (Wish cancel_by = 1, promotion_type = 1).
+
+      - name: total_campaigns_cancelled_discount
+        description: >
+          Cancelled Discount campaigns (merchant cancel_by = 2,
+          promotion_type = 1).
+
+      - name: total_campaigns_created_flash_sale
+        description: >
+          Pre-aggregated count(distinct campaign_id) with promotion_type = 2
+          (Flash Sale).
+
+      - name: total_campaigns_pending_flash_sale
+        description: >
+          Pending Flash Sale campaigns (state = 1, promotion_type = 2).
+
+      - name: total_campaigns_scheduled_flash_sale
+        description: >
+          Scheduled Flash Sale campaigns (state = 3, action != cancel,
+          promotion_type = 2).
+
+      - name: total_campaigns_rejected_flash_sale
+        description: >
+          Rejected Flash Sale campaigns (Wish cancel_by = 1,
+          promotion_type = 2).
+
+      - name: total_campaigns_cancelled_flash_sale
+        description: >
+          Cancelled Flash Sale campaigns (merchant cancel_by = 2,
+          promotion_type = 2).
+
+    metrics:
+      - name: total_campaigns_created
+        type: simple
+        label: Total Campaigns Created
+        description: >
+          Sum of pre-aggregated distinct campaign counts per merchant
+          (bound_formula total_campaigns_created).
+        agg: sum
+        expr: total_campaigns_created
+        fill_nulls_with: 0
+
+      - name: total_campaigns_pending
+        type: simple
+        label: Total Campaigns Pending Approval
+        description: >
+          Sum of pre-aggregated pending campaign counts
+          (bound_formula total_campaigns_pending).
+        agg: sum
+        expr: total_campaigns_pending
+        fill_nulls_with: 0
+
+      - name: total_campaigns_scheduled
+        type: simple
+        label: Total Campaigns Scheduled
+        description: >
+          Sum of pre-aggregated scheduled campaign counts
+          (bound_formula total_campaigns_scheduled).
+        agg: sum
+        expr: total_campaigns_scheduled
+        fill_nulls_with: 0
+
+      - name: total_campaigns_rejected
+        type: simple
+        label: Total Campaigns Rejected
+        description: >
+          Sum of pre-aggregated rejected campaign counts
+          (bound_formula total_campaigns_rejected).
+        agg: sum
+        expr: total_campaigns_rejected
+        fill_nulls_with: 0
+
+      - name: total_campaigns_cancelled
+        type: simple
+        label: Total Campaigns Cancelled
+        description: >
+          Sum of pre-aggregated merchant-cancelled campaign counts
+          (bound_formula total_campaigns_cancelled).
+        agg: sum
+        expr: total_campaigns_cancelled
+        fill_nulls_with: 0
+
+      - name: total_campaigns_created_discount
+        type: simple
+        label: Campaigns Craeted (Discount)
+        description: >
+          Sum of pre-aggregated Discount campaign created counts
+          (bound_formula total_campaigns_created_discount).
+        agg: sum
+        expr: total_campaigns_created_discount
+        fill_nulls_with: 0
+
+      - name: total_campaigns_pending_discount
+        type: simple
+        label: Campaigns Pending Approval (Discount)
+        description: >
+          Sum of pre-aggregated pending Discount campaign counts
+          (bound_formula total_campaigns_pending_discount).
+        agg: sum
+        expr: total_campaigns_pending_discount
+        fill_nulls_with: 0
+
+      - name: total_campaigns_scheduled_discount
+        type: simple
+        label: Campaigns Scheduled (Discount)
+        description: >
+          Sum of pre-aggregated scheduled Discount campaign counts
+          (bound_formula total_campaigns_scheduled_discount).
+        agg: sum
+        expr: total_campaigns_scheduled_discount
+        fill_nulls_with: 0
+
+      - name: total_campaigns_rejected_discount
+        type: simple
+        label: Campaigns Rejected (Discount)
+        description: >
+          Sum of pre-aggregated rejected Discount campaign counts
+          (bound_formula total_campaigns_rejected_discount).
+        agg: sum
+        expr: total_campaigns_rejected_discount
+        fill_nulls_with: 0
+
+      - name: total_campaigns_cancelled_discount
+        type: simple
+        label: Campaigns Cancelled (Discount)
+        description: >
+          Sum of pre-aggregated cancelled Discount campaign counts
+          (bound_formula total_campaigns_cancelled_discount).
+        agg: sum
+        expr: total_campaigns_cancelled_discount
+        fill_nulls_with: 0
+
+      - name: total_campaigns_created_flash_sale
+        type: simple
+        label: Campaigns Created (Flash Sale)
+        description: >
+          Sum of pre-aggregated Flash Sale campaign created counts
+          (bound_formula total_campaigns_created_flash_sale).
+        agg: sum
+        expr: total_campaigns_created_flash_sale
+        fill_nulls_with: 0
+
+      - name: total_campaigns_pending_flash_sale
+        type: simple
+        label: Campaigns Pending Approval (Flash Sale)
+        description: >
+          Sum of pre-aggregated pending Flash Sale campaign counts
+          (bound_formula total_campaigns_pending_flash_sale).
+        agg: sum
+        expr: total_campaigns_pending_flash_sale
+        fill_nulls_with: 0
+
+      - name: total_campaigns_scheduled_flash_sale
+        type: simple
+        label: Campaigns Scheduled (Flash Sale)
+        description: >
+          Sum of pre-aggregated scheduled Flash Sale campaign counts
+          (bound_formula total_campaigns_scheduled_flash_sale).
+        agg: sum
+        expr: total_campaigns_scheduled_flash_sale
+        fill_nulls_with: 0
+
+      - name: total_campaigns_rejected_flash_sale
+        type: simple
+        label: Campaigns Rejected (Flash Sale)
+        description: >
+          Sum of pre-aggregated rejected Flash Sale campaign counts
+          (bound_formula total_campaigns_rejected_flash_sale).
+        agg: sum
+        expr: total_campaigns_rejected_flash_sale
+        fill_nulls_with: 0
+
+      - name: total_campaigns_cancelled_flash_sale
+        type: simple
+        label: Camapigns Cancelled (Flash Sale)
+        description: >
+          Sum of pre-aggregated cancelled Flash Sale campaign counts
+          (bound_formula total_campaigns_cancelled_flash_sale).
+        agg: sum
+        expr: total_campaigns_cancelled_flash_sale
+        fill_nulls_with: 0
+
+      - name: latest_mqs_score
+        type: simple
+        label: MQS Score Lastest
+        description: >
+          Sum of MQS score from joined merchant_quality_score rows
+          (bound_formula latest_mqs_score). Prefer group-by merchant_id
+          and/or filter mqs_datestr to avoid summing across snapshots.
+        agg: sum
+        expr: latest_mqs_score

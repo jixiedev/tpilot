@@ -297,6 +297,18 @@ class AgentCatalog:
         compression = overrides.get("compression_config", self.settings.compression_config)
         create_kwargs["agent_config"] = config.with_compression(compression)
         create_kwargs.setdefault("tools", self.tools_for_agent(key))
+        metric_catalog = str(run_patch.get("metric_catalog") or "").strip()
+        if metric_catalog:
+            # A run on another metric catalog (an eval on hive / bi / mixed): the
+            # catalog tools read that catalog instead of semantic.toml's default.
+            from tahoepilot.tools.data.metrics import pin_metric_catalog
+
+            tools = create_kwargs["tools"]
+            create_kwargs["tools"] = (
+                {ident: pin_metric_catalog(list(bucket), metric_catalog) for ident, bucket in tools.items()}
+                if isinstance(tools, Mapping)
+                else pin_metric_catalog(list(tools), metric_catalog)
+            )
         create_kwargs = self._filter_factory_kwargs(factory, create_kwargs)
         agent = await factory(**create_kwargs)
 

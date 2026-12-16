@@ -1,0 +1,599 @@
+version: 2
+
+models:
+  - name: smart_parcel__dffb0236_66d2_6b
+    description: >
+      Smart-parcel Custom SQL for Tableau Logistics / 124 performance data.
+      Logical view over wishpost_order_clean_full_cycle_all,
+      wishpost_order_clean (pre/post combine), and payment allocation /
+      purchase dump. UNION of shipping_profile (fee / volume) and
+      shipping_performance (TTD avg / p90) that reuse the same measure
+      column names. Pre-aggregated at extract grain because MetricFlow
+      cannot reproduce approx_percentile or the dual-type column layout.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: 124 performance data
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ddf030a3-348c-c4db-71c7-d82d6d92fedf,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/124_performance_data/smart_parcel__dffb0236_66d2_6b.json
+          physical_tables:
+            - wishpost.wishpost_order_clean
+            - wishpost.wishpost_order_clean_full_cycle_all
+            - wishpost.wishpost_payment_allocation_cn_mongo
+            - wishpost.wishpost_payment_purchase_dump_cn_mongo
+          hive_models:
+            - wishpost_order_clean
+            - wishpost_order_clean_full_cycle_all
+            - wishpost_payment_allocation_cn_mongo
+            - wishpost_payment_purchase_dump_cn_mongo
+        timezone: Asia/Shanghai
+        grain: >
+          shipping_profile: one row per (country, customer, is_sales_mature,
+          is_cost_mature, order_created_date, arrive_epc_date,
+          latest_shipping_status, is_cancelled) after parcel-level base CTE
+          + payment fee joins. shipping_performance: one row per (country,
+          customer, arrive_epc_week) with TTD averages / approx p90 packed
+          into the same measure columns. Filter type when interpreting fees
+          vs TTD.
+        usage: >
+          Always group or filter by type. For fee / volume / margin metrics
+          use type = shipping_profile; for TTD avg / p90 / Delivery Rate use
+          type = shipping_performance. Group by order_created_dt (or
+          arrive_epc_dt), country, customer, latest_shipping_status, cancel.
+          Do not roll up shipping_performance percentiles across countries
+          or weeks expecting a true pooled p90.
+        query_time_filters: []
+        query_time_group_by:
+          - type
+          - country
+          - customer
+          - order_created_dt
+          - arrive_epc_dt
+          - latest_shipping_status
+          - cancel
+          - is_sales_mature
+          - is_cost_mature
+        parity_notes:
+          - >
+            Preserved full_cycle_all snapshot filter
+            dt = current_date - interval '1' day and parent_channel in
+            (5064, 5065). Hive wrapper exposes dt as date (varchar cast from
+            view.sql dropped).
+          - >
+            Preserved order_clean pre/post combine join on
+            wish_transaction_id with parent_channel (5064,5065)×(5339,5340)
+            and dt > date '2023-11-01'.
+          - >
+            Preserved payment CTE: from_business_type = 15, fee_type
+            linehaul (450/451/459) vs clearance, USD×6.5 / ZAR×0.45 FX,
+            pod_id semi-join to purchase dump, dt >= 2023-09-01.
+            Allocation dt is varchar; purchase dump dt is date.
+          - >
+            Preserved outer order-created month > '2023-10' (Asia/Shanghai),
+            country is not null, shipping_performance cancel_reason is null
+            and arrive_epc_week is not null, Nov-2023 linehaul/clearance
+            fee ×0.6.
+          - >
+            PARITY GAP: wishpost_order_clean Hive wrapper does not expose
+            checkpoint_16_ts (arrive EPC). m CTE uses cast(null as bigint)
+            instead of max(coalesce(t1.checkpoint_16_ts, t2.checkpoint_16_ts)).
+            Rows that only match on the pre/post-combine side (no
+            full_cycle_all arrive_warehouse_ts) lose EPC arrive date / week
+            / status fallback. Re-run create-physical-table or extend the
+            wrapper to restore full parity — do not edit Hive from this
+            prompt.
+          - >
+            Measure columns are dual-purpose by type (fees/weights vs TTD
+            stats). Type-aware Tableau calcs are also exposed as helper
+            columns (avg_*, p90_*, delivery_rate).
+          - >
+            order_created_dt / arrive_epc_dt are try_cast of the varchar
+            view columns for MetricFlow time. shipping_profile values are
+            day grain; shipping_performance values are week-start dates
+            stored in the same columns (true grain is week when
+            type = shipping_performance).
+          - >
+            cancel dimension uses is_cancelled = 1 → 'Y' else 'N'. On
+            shipping_performance is_cancelled holds delivery_rate×1000, so
+            cancel is almost always 'N' for that type (matches Tableau
+            formula).
+          - >
+            Customer mapping hardcodes Wise user_id
+            6163e92ba1d1cb55f5561936 else YDH (as in view.sql).
+    semantic_model:
+      enabled: true
+      name: smart_parcel_dffb0236_66d2_6b
+    agg_time_dimension: order_created_dt
+    primary_entity: smart_parcel_row
+
+    columns:
+      - name: type
+        description: >
+          Extract branch — shipping_profile (fees/volume) or
+          shipping_performance (TTD stats).
+        dimension:
+          type: categorical
+          label: type
+
+      - name: country
+        description: >
+          Destination country — CN uses post-combine country; else
+          coalesce(full_cycle, post-combine).
+        dimension:
+          type: categorical
+          label: country
+
+      - name: customer
+        description: >
+          Wise when wishpost_user_id / user_id =
+          6163e92ba1d1cb55f5561936; else YDH.
+        dimension:
+          type: categorical
+          label: customer
+
+      - name: is_sales_mature
+        description: >
+          1 when sale_logistics_fee > 0 (shipping_profile); always 1 on
+          shipping_performance. Catalog role=measure; exposed as dimension
+          because it is a GROUP BY key.
+        dimension:
+          type: categorical
+          label: is_sales_mature
+
+      - name: is_cost_mature
+        description: >
+          1 when purchase_large_cargo_fee_post > 0 and
+          purchase_logistics_fee_post > 0 (shipping_profile); always 1 on
+          shipping_performance. Catalog role=measure; exposed as dimension
+          because it is a GROUP BY key.
+        dimension:
+          type: categorical
+          label: is_cost_mature
+
+      - name: order_created_date
+        description: >
+          View varchar — day (yyyy-MM-dd) on shipping_profile; week-start
+          cast on shipping_performance. Prefer order_created_dt for time
+          analytics.
+        dimension:
+          type: categorical
+          label: order_created_date
+
+      - name: arrive_epc_date
+        description: >
+          View varchar — EPC arrive day on shipping_profile; week-start
+          cast on shipping_performance. Prefer arrive_epc_dt for time
+          analytics.
+        dimension:
+          type: categorical
+          label: arrive_epc_date
+
+      - name: order_created_dt
+        description: >
+          try_cast(order_created_date as date). Default metric time
+          (agg_time_dimension). Day grain for shipping_profile; week-start
+          dates for shipping_performance (filter type when interpreting
+          grain). Label is distinct from the catalog varchar dimension
+          order_created_date to satisfy unique dimension labels.
+        granularity: day
+        dimension:
+          type: time
+          label: order_created_dt
+
+      - name: arrive_epc_dt
+        description: >
+          try_cast(arrive_epc_date as date). Same mixed day/week semantics
+          as order_created_dt by type. Label is distinct from the catalog
+          varchar dimension arrive_epc_date to satisfy unique dimension
+          labels.
+        granularity: day
+        dimension:
+          type: time
+          label: arrive_epc_dt
+
+      - name: latest_shipping_status
+        description: >
+          Latest shipping status; 'cancelled' when cancel_reason is set.
+          Empty string on shipping_performance.
+        dimension:
+          type: categorical
+          label: Latest shipping status
+
+      - name: cancel
+        description: >
+          Tableau cancel — 'Y' when is_cancelled = 1 else 'N'.
+        dimension:
+          type: categorical
+          label: cancel
+
+      - name: is_cancelled
+        description: >
+          shipping_profile: 0/1 cancelled flag. shipping_performance:
+          delivery_rate × 1000.
+
+      - name: order_cnt
+        description: >
+          Pre-aggregated count(distinct tracking_id) at extract grain.
+
+      - name: post_order_cnt
+        description: >
+          shipping_profile: count(distinct tracking_id_post).
+          shipping_performance: p90 Arrive EPC→delivery TTD (days).
+
+      - name: order_weight
+        description: >
+          shipping_profile: sum(actual_weight). shipping_performance: avg
+          Arrive EPC→delivery TTD (days).
+
+      - name: post_order_weight
+        description: >
+          shipping_profile: sum(actual_weight_post). shipping_performance:
+          p90 Arrive carrier→delivery TTD (days).
+
+      - name: sales
+        description: >
+          shipping_profile: sum(sale_logistics_fee). shipping_performance:
+          avg Arrive carrier→delivery TTD (days).
+
+      - name: warehouse_fee
+        description: >
+          shipping_profile: sum(purchase_warehouse_fee).
+          shipping_performance: p90 Linehaul Transit TTD (days).
+
+      - name: linehaul_fee
+        description: >
+          shipping_profile: sum(allocated linehaul fee, Nov-2023 ×0.6).
+          shipping_performance: avg Linehaul Transit TTD (days).
+
+      - name: clearance_fee
+        description: >
+          shipping_profile: sum(allocated clearance fee, Nov-2023 ×0.6).
+          shipping_performance: p90 Destination Transit TTD (days).
+
+      - name: lm_logistics_fee
+        description: >
+          shipping_profile: sum(purchase_logistics_fee_post).
+          shipping_performance: avg Destination Transit TTD (days).
+
+      - name: avg_arrive_epc_delivery
+        description: >
+          order_weight when type = shipping_performance; else null.
+
+      - name: avg_arrive_carrier_delivery
+        description: >
+          sales when type = shipping_performance; else null.
+
+      - name: avg_destination_transit
+        description: >
+          lm_logistics_fee when type = shipping_performance; else null.
+
+      - name: avg_linehaul_transit
+        description: >
+          linehaul_fee when type = shipping_performance; else null.
+
+      - name: delivery_rate
+        description: >
+          is_cancelled * 0.001 when type = shipping_performance; else null.
+
+      - name: p90_arrive_epc_delivery
+        description: >
+          post_order_cnt when type = shipping_performance; else null.
+
+      - name: p90_arrive_carrier_delivery
+        description: >
+          post_order_weight when type = shipping_performance; else null.
+
+      - name: p90_destination_transit
+        description: >
+          clearance_fee when type = shipping_performance; else null.
+
+      - name: p90_linehaul_transit
+        description: >
+          warehouse_fee when type = shipping_performance; else null.
+
+      - name: mature_cost
+        description: >
+          zn(warehouse)+zn(lm)+zn(linehaul)+zn(clearance) when
+          is_cost_mature != 0; else null.
+
+      - name: mature_order_cnt
+        description: >
+          order_cnt when is_cost_mature != 0; else null.
+
+      - name: mature_profit
+        description: >
+          sales - mature_cost when is_cost_mature != 0; else null.
+
+      - name: mature_sales
+        description: >
+          sales when is_cost_mature != 0; else null.
+
+      - name: sales_mature_order_cnt
+        description: >
+          order_cnt when is_sales_mature = 1; else null.
+
+      - name: total_cost_row
+        description: >
+          zn(warehouse_fee)+zn(lm_logistics_fee)+zn(linehaul_fee)+zn(clearance_fee)
+          per extract row.
+
+    metrics:
+      - name: order_cnt
+        type: simple
+        label: "# of parcels"
+        description: >
+          Sum of pre-aggregated count(distinct tracking_id) at extract
+          grain. Summing across slices is sum-of-slice-distincts.
+        agg: sum
+        expr: order_cnt
+        fill_nulls_with: 0
+
+      - name: avg_arrive_epc_delivery
+        type: simple
+        label: Avg Arrive EPC- delivery
+        description: >
+          Pre-aggregated avg Arrive EPC→delivery TTD (days) when
+          type = shipping_performance. Valid at extract grain; averaging
+          across slices is not reweighted.
+        agg: average
+        expr: avg_arrive_epc_delivery
+
+      - name: avg_arrive_carrier_delivery
+        type: simple
+        label: Avg Arrive carrier- delivery
+        description: >
+          Pre-aggregated avg Arrive carrier→delivery TTD (days) when
+          type = shipping_performance.
+        agg: average
+        expr: avg_arrive_carrier_delivery
+
+      - name: avg_destination_transit
+        type: simple
+        label: Avg Destination Transit
+        description: >
+          Pre-aggregated avg Destination Transit TTD (days) when
+          type = shipping_performance.
+        agg: average
+        expr: avg_destination_transit
+
+      - name: avg_linehaul_transit
+        type: simple
+        label: Avg Linehaul Transit
+        description: >
+          Pre-aggregated avg Linehaul Transit TTD (days) when
+          type = shipping_performance.
+        agg: average
+        expr: avg_linehaul_transit
+
+      - name: delivery_rate
+        type: simple
+        label: Delivery Rate
+        description: >
+          Pre-aggregated delivery rate (delivered distinct / all distinct)
+          when type = shipping_performance. Stored as is_cancelled×0.001
+          in the Custom SQL.
+        agg: average
+        expr: delivery_rate
+
+      - name: p90_arrive_epc_delivery
+        type: simple
+        label: P90 Arrive EPC- delivery
+        description: >
+          Pre-aggregated approx p90 Arrive EPC→delivery TTD (days). Not a
+          true pooled percentile when rolled up.
+        agg: average
+        expr: p90_arrive_epc_delivery
+
+      - name: p90_arrive_carrier_delivery
+        type: simple
+        label: P90 Arrive carrier- delivery
+        description: >
+          Pre-aggregated approx p90 Arrive carrier→delivery TTD (days).
+        agg: average
+        expr: p90_arrive_carrier_delivery
+
+      - name: p90_destination_transit
+        type: simple
+        label: P90 Destination Transit
+        description: >
+          Pre-aggregated approx p90 Destination Transit TTD (days).
+        agg: average
+        expr: p90_destination_transit
+
+      - name: p90_linehaul_transit
+        type: simple
+        label: P90 Linehaul Transit
+        description: >
+          Pre-aggregated approx p90 Linehaul Transit TTD (days).
+        agg: average
+        expr: p90_linehaul_transit
+
+      - name: clearance_fee
+        type: simple
+        label: clearance fee
+        description: >
+          Sum of clearance_fee. Meaningful as fee under
+          type = shipping_profile; under shipping_performance the column
+          holds p90 Destination Transit.
+        agg: sum
+        expr: clearance_fee
+
+      - name: mature_cost
+        type: simple
+        label: mature_cost
+        description: >
+          Sum of zn(fee components) where is_cost_mature != 0. Numerator
+          of cost per parcel / margin inputs.
+        agg: sum
+        expr: mature_cost
+
+      - name: mature_order_cnt
+        type: simple
+        label: mature_order_cnt
+        description: >
+          Sum of order_cnt where is_cost_mature != 0. Denominator of
+          cost per parcel.
+        agg: sum
+        expr: mature_order_cnt
+
+      - name: cost_per_parcel
+        type: ratio
+        label: cost per parcel
+        description: >
+          sum(mature_cost) / sum(mature_order_cnt). Filter
+          type = shipping_profile for fee semantics.
+        numerator: mature_cost
+        denominator: mature_order_cnt
+
+      - name: order_weight
+        type: simple
+        label: total weight
+        description: >
+          Sum of order_weight. Weight under shipping_profile; avg TTD
+          under shipping_performance (prefer avg_arrive_epc_delivery).
+        agg: sum
+        expr: order_weight
+
+      - name: gram_per_parcel
+        type: derived
+        label: gram per parcel
+        description: >
+          1000 * sum(order_weight) / sum(order_cnt).
+        expr: 1000 * order_weight / nullif(order_cnt, 0)
+        input_metrics:
+          - name: order_weight
+          - name: order_cnt
+
+      - name: is_cancelled
+        type: simple
+        label: is_cancelled
+        description: >
+          Sum of is_cancelled (0/1 cancel flag on shipping_profile;
+          delivery_rate×1000 on shipping_performance).
+        agg: sum
+        expr: is_cancelled
+
+      - name: is_cost_mature_sum
+        type: simple
+        label: is_cost_mature
+        description: >
+          Sum of is_cost_mature flag at extract grain. Prefer the
+          is_cost_mature dimension for group-by / filters.
+        agg: sum
+        expr: is_cost_mature
+
+      - name: is_sales_mature_sum
+        type: simple
+        label: is_sales_mature
+        description: >
+          Sum of is_sales_mature flag at extract grain. Prefer the
+          is_sales_mature dimension for group-by / filters.
+        agg: sum
+        expr: is_sales_mature
+
+      - name: lm_logistics_fee
+        type: simple
+        label: lastmile fee
+        description: >
+          Sum of lm_logistics_fee (last-mile logistics fee on
+          shipping_profile).
+        agg: sum
+        expr: lm_logistics_fee
+
+      - name: linehaul_fee
+        type: simple
+        label: linehaul fee
+        description: >
+          Sum of linehaul_fee (allocated linehaul on shipping_profile).
+        agg: sum
+        expr: linehaul_fee
+
+      - name: mature_profit
+        type: simple
+        label: total profits
+        description: >
+          Sum of sales − zn(fees) where is_cost_mature != 0.
+        agg: sum
+        expr: mature_profit
+
+      - name: mature_sales
+        type: simple
+        label: mature_sales
+        description: >
+          Sum of sales where is_cost_mature != 0. Denominator of margin%.
+        agg: sum
+        expr: mature_sales
+
+      - name: margin_pct
+        type: ratio
+        label: margin%
+        description: >
+          sum(mature_profit) / sum(mature_sales). Filter
+          type = shipping_profile for fee semantics.
+        numerator: mature_profit
+        denominator: mature_sales
+
+      - name: post_order_cnt
+        type: simple
+        label: post_order_cnt
+        description: >
+          Sum of post_order_cnt (post-combine distinct count on
+          shipping_profile; p90 TTD on shipping_performance — prefer
+          p90_arrive_epc_delivery for TTD).
+        agg: sum
+        expr: post_order_cnt
+
+      - name: post_order_weight
+        type: simple
+        label: post_order_weight
+        description: >
+          Sum of post_order_weight (post-combine weight on
+          shipping_profile; p90 carrier TTD on shipping_performance).
+        agg: sum
+        expr: post_order_weight
+
+      - name: sales
+        type: simple
+        label: total sales
+        description: >
+          Sum of sales (sale_logistics_fee on shipping_profile).
+        agg: sum
+        expr: sales
+
+      - name: sales_mature_order_cnt
+        type: simple
+        label: sales_mature_order_cnt
+        description: >
+          Sum of order_cnt where is_sales_mature = 1. Denominator of
+          sales per parcel.
+        agg: sum
+        expr: sales_mature_order_cnt
+
+      - name: sales_per_parcel
+        type: ratio
+        label: sales per parcel
+        description: >
+          sum(sales) / sum(order_cnt where is_sales_mature = 1).
+        numerator: sales
+        denominator: sales_mature_order_cnt
+
+      - name: total_costs
+        type: simple
+        label: total costs
+        description: >
+          Sum of zn(warehouse)+zn(lastmile)+zn(linehaul)+zn(clearance)
+          per extract row.
+        agg: sum
+        expr: total_cost_row
+        fill_nulls_with: 0
+
+      - name: warehouse_fee
+        type: simple
+        label: warehouse fee
+        description: >
+          Sum of warehouse_fee (purchase_warehouse_fee on
+          shipping_profile).
+        agg: sum
+        expr: warehouse_fee

@@ -1,0 +1,304 @@
+version: 2
+
+models:
+  - name: agg_accenture_mtr_review_risk_agg_accenture_mtr_review_risk__a05be865_753d_bf
+    description: >
+      Accenture MTR Review Dashboard Custom SQL Query logical view for Risk &
+      Payments. Passthrough of risk_datamart.agg_accenture_mtr_review via the
+      Hive wrapper agg_accenture_mtr_review (catalog view.sql is select *).
+      Grain is one MTR action event row (non-CLAIM), matching the Hive wrapper.
+    config:
+      meta:
+        tableau:
+          project: Risk & Payments
+          workbook: Accenture MTR Review Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,6470cbb3-2724-f862-509c-3197bbe57677,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/risk_payments/accenture_mtr_review_dashboard/agg_accenture_mtr_review_risk_agg_accenture_mtr_review_risk__a05be865_753d_bf.json
+          physical_tables:
+            - risk_datamart.agg_accenture_mtr_review
+          hive_models:
+            - agg_accenture_mtr_review
+        grain: >
+          One row per MTR action event (mtr_action_event_id), same as Hive
+          agg_accenture_mtr_review. Catalog view.sql select * has no joins or
+          group-by.
+        usage: >
+          Filter dt first for Accenture ops rollups (TRJ log date). Use
+          transaction_time for commerce order calendar day (America/Los_Angeles).
+          Timestamps job_created_at / external_claimed_at / finished_reviewed_at
+          support latency context and filters. Latency metrics are durations in
+          seconds (average), not Unix epochs. Multiple rows may share job_id.
+        query_time_group_by:
+          - batch_name
+          - billing_country
+          - queue
+          - reasons
+          - result
+          - review_decision
+          - shipping_country
+          - txn_state
+          - action
+          - cb_flag
+          - job_type
+          - mtr_state
+          - merchant_account_display
+        timezone: America/Los_Angeles
+        parity_notes:
+          - "view.sql is select *; explicit column list matches Hive wrapper output used by catalog fields (plus mtr_action_event_id for grain)."
+          - "No joins; single ref to agg_accenture_mtr_review."
+          - "No filters or extract windows in view.sql."
+          - "agg_time_dimension is dt (TRJ log date); transaction_time is secondary day time dim."
+          - "Timestamp dims job_created_at / external_claimed_at / finished_reviewed_at use day granularity for MetricFlow; underlying columns remain timestamps."
+          - "Measure aggs follow Hive semantics: sum for paid_total / orders_in_txn / quantity_in_txn; average for latency seconds."
+          - "Omitted Hive-only is_chargeback; catalog exposes cb_flag as dimension only."
+    semantic_model:
+      enabled: true
+      name: agg_accenture_mtr_review_risk_agg_accenture_mtr_review_risk_a05be865_753d_bf
+    agg_time_dimension: dt
+
+    columns:
+      - name: mtr_action_event_id
+        description: >
+          Surrogate primary key from the Hive wrapper (job_id, action,
+          finished_reviewed_at, dt, transaction_ids, batch_id).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: mtr_action_event
+          description: One MTR action event row at this view's grain.
+
+      - name: job_id
+        description: MTR job identifier (Mongo ObjectId). Multiple events may share one job_id.
+        dimension:
+          type: categorical
+          label: Job Id
+
+      - name: uid
+        description: Buyer/user ObjectId whose transactions are under review.
+        dimension:
+          type: categorical
+          label: Uid
+
+      - name: transaction_ids
+        description: Transaction id(s) associated with the MTR job.
+        dimension:
+          type: categorical
+          label: Transaction Ids
+
+      - name: batch_id
+        description: Mongo ObjectId of the MTR tagging/review batch.
+        dimension:
+          type: categorical
+          label: batch_id
+
+      - name: dt
+        description: >
+          TRJ log date key from sweeper.transaction_review_jobs.dt. Primary
+          day dimension for Accenture ops reporting.
+        granularity: day
+        dimension:
+          type: time
+          label: Dt
+          is_partition: true
+
+      - name: transaction_time
+        description: >
+          Commerce transaction calendar date in America/Los_Angeles. NULL when
+          commerce join misses upstream.
+        granularity: day
+        dimension:
+          type: time
+          label: Transaction Time
+
+      - name: job_created_at
+        description: >
+          MTR job creation timestamp (America/Los_Angeles). Exposed for
+          filters/joins; latency context.
+        granularity: day
+        dimension:
+          type: time
+          label: Job Created At
+
+      - name: external_claimed_at
+        description: >
+          When an external reviewer claimed the job (America/Los_Angeles).
+        granularity: day
+        dimension:
+          type: time
+          label: External Claimed At
+
+      - name: finished_reviewed_at
+        description: >
+          When the review action finished (America/Los_Angeles).
+        granularity: day
+        dimension:
+          type: time
+          label: Finished Reviewed At
+
+      - name: action
+        description: Human-readable MTR action (CLAIM excluded upstream).
+        dimension:
+          type: categorical
+          label: action
+
+      - name: queue
+        description: Review queue assignment (INTERNAL, EXTERNAL, BOTH, STRATEGIC).
+        dimension:
+          type: categorical
+          label: Queue
+
+      - name: mtr_state
+        description: MTR job state (LOG_ONLY, UNCLAIMED, IN_REVIEW, COMPLETE, etc.).
+        dimension:
+          type: categorical
+          label: mtr_state
+
+      - name: result
+        description: Final review result (USER_BLOCKED, USER_MARKED_AS_SAFE, TAGGING_COMPLETED).
+        dimension:
+          type: categorical
+          label: Result
+
+      - name: reasons
+        description: Reason the job was created or routed for review.
+        dimension:
+          type: categorical
+          label: Reasons
+
+      - name: job_type
+        description: Job focus type (TRANSACTION_REVIEW, USER_REVIEW, TAGGING_REVIEW).
+        dimension:
+          type: categorical
+          label: job_type
+
+      - name: review_decision
+        description: Tagging/review decision (NON_ATO_FRAUD, ATO, ABUSE, NOT_SUSPICIOUS).
+        dimension:
+          type: categorical
+          label: Review Decision
+
+      - name: batch_name
+        description: Normalized batch cohort label (CB_ATO, Issuer_Declined, etc.).
+        dimension:
+          type: categorical
+          label: Batch Name
+
+      - name: billing_country
+        description: Billing country ISO code from commerce enrichment.
+        dimension:
+          type: categorical
+          label: Billing Country
+
+      - name: shipping_country
+        description: Shipping country ISO code from commerce enrichment.
+        dimension:
+          type: categorical
+          label: Shipping Country
+
+      - name: merchant_account_display
+        description: Payment merchant account display name.
+        dimension:
+          type: categorical
+          label: Merchant Account Display
+
+      - name: txn_state
+        description: Commerce transaction state (Pending, Approved, Declined, etc.).
+        dimension:
+          type: categorical
+          label: Txn State
+
+      - name: block_reason
+        description: Block reason from review UI or free-text internal entry.
+        dimension:
+          type: categorical
+          label: block_reason
+
+      - name: user_notes
+        description: Free-text reviewer notes at action time.
+        dimension:
+          type: categorical
+          label: User Notes
+
+      - name: review_reason_notes
+        description: Comma-separated reviewer note reason codes.
+        dimension:
+          type: categorical
+          label: review_reason_notes
+
+      - name: external_claiming_user_name
+        description: Display name of Accenture external claiming reviewer.
+        dimension:
+          type: categorical
+          label: External Claiming User Name
+
+      - name: cb_flag
+        description: Chargeback presence flag (Yes / No).
+        dimension:
+          type: categorical
+          label: cb_flag
+
+      - name: paid_total
+        description: Processor-facing order total from joined commerce transaction.
+
+      - name: orders_in_txn
+        description: Line-item count in the joined commerce transaction.
+
+      - name: quantity_in_txn
+        description: Sum of item quantities in the joined commerce transaction.
+
+      - name: external_team_latency
+        description: >
+          Overall external-team latency in seconds (job creation to finish).
+          Duration, not a Unix timestamp.
+
+      - name: external_team_review_latency
+        description: >
+          In-review latency in seconds (claim to finish). Duration, not a Unix
+          timestamp.
+
+    metrics:
+      - name: paid_total
+        type: simple
+        label: Paid Total
+        description: >
+          Sum of paid_total from joined commerce transactions (processor-facing
+          order total).
+        agg: sum
+        expr: paid_total
+        fill_nulls_with: 0
+
+      - name: orders_in_txn
+        type: simple
+        label: Orders In Txn
+        description: Sum of line-item counts from joined commerce transactions.
+        agg: sum
+        expr: orders_in_txn
+        fill_nulls_with: 0
+
+      - name: quantity_in_txn
+        type: simple
+        label: quantity_in_txn
+        description: Sum of item quantities from joined commerce transactions.
+        agg: sum
+        expr: quantity_in_txn
+        fill_nulls_with: 0
+
+      - name: external_team_latency
+        type: simple
+        label: external_team_latency
+        description: >
+          Average overall external-team latency in seconds (job creation to
+          finish). Divide by 3600 for hours.
+        agg: average
+        expr: external_team_latency
+
+      - name: external_team_review_latency
+        type: simple
+        label: External Team Review Latency
+        description: >
+          Average in-review latency in seconds (claim to finish). Divide by
+          3600 for hours.
+        agg: average
+        expr: external_team_review_latency

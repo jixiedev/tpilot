@@ -15,6 +15,7 @@ Batch run options (``EvalCase.run``):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -29,7 +30,7 @@ from evals.case import EvalCase
 from tahoepilot.agent.graph.messages import strip_think_blocks
 from evals.checks import CheckResult, run_checks
 from evals.listeners import EvalReactListener
-from evals.timing import EvalTimer, TurnTiming
+from evals.timing import EvalTimer, TimedCall, TurnTiming
 
 #: Default ``user_id`` for eval turns (CLI ``--user-id`` overrides it).
 EVAL_USER_ID = "case_bot"
@@ -141,6 +142,8 @@ class CaseRun:
     variant: str
     record: RunRecord
     checks: list[CheckResult]
+    #: The ``run_to_json`` row this run was restored from (``--resume``); written back as is.
+    stored: dict[str, Any] | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -244,36 +247,103 @@ async def run_cases(
     on_result: Callable[[CaseRun], None] | None = None,
     models: Sequence[str] | None = None,
     user_id: str = EVAL_USER_ID,
+    concurrency: int = 1,
+    finished: Mapping[tuple[str, str, str], Mapping[str, Any]] | None = None,
 ) -> list[CaseAggregate]:
-    """Run every case on each of its variants and LLMs; one agent per ``(LLM, variant)``.
+    """Run every case on each of its variants and LLMs.
 
     A run that raises is recorded as an error (score 0) and the eval goes on.
-    ``run_context`` is merged under each variant's overrides (CLI ``--run-context``).
+    Each agent's run_context is, by precedence: the variant's overrides, then
+    ``run_context`` (CLI ``--run-context``), then the batch's ``run.run_context``.
     ``models`` replaces every case's LLM list (CLI ``--models``); ``user_id`` is
     the turn's user (Trino impersonation runs queries as this user).
+
+    ``concurrency`` runs that many turns at once. An agent runs one turn at a time,
+    so each ``(LLM, run_context, stub mode)`` keeps a pool of up to ``concurrency``
+    agents, built on demand and reused. ``finished`` maps ``(case id, variant, LLM)``
+    to a stored ``run_to_json`` row (``--resume``): those runs are restored, not run
+    again, and ``on_result`` is not called for them. Results keep case order.
     """
-    agents: dict[tuple[str, str, bool], Any] = {}
+    concurrency = max(1, int(concurrency))
+    finished = finished or {}
+    pools: dict[tuple[str, str, bool], list[Any]] = {}
+    pool_lock = asyncio.Lock()
+    slots = asyncio.Semaphore(concurrency)
+
+    async def take_agent(key: tuple[str, str, bool], model_name: str, context: dict) -> Any:
+        async with pool_lock:
+            pool = pools.setdefault(key, [])
+            if pool:
+                return pool.pop()
+        return await agent_factory(model_name, context)
+
+    async def run_one(case: EvalCase, variant: str, model_name: str, context: dict) -> CaseRun:
+        # Reuse an agent only for the same LLM, run_context and stub mode
+        # (stubbing replaces the agent's specialist lookup for good).
+        key = (model_name, json.dumps(context, sort_keys=True, default=str), case.run.stub_specialists)
+        async with slots:
+            agent = None
+            try:
+                agent = await take_agent(key, model_name, context)
+                record = await run_turn(case, agent, variant=variant, user_id=user_id)
+            except Exception as exc:  # noqa: BLE001 - one bad run must not end the eval
+                record = RunRecord(error=f"{type(exc).__name__}: {exc}"[:500])
+            finally:
+                if agent is not None:
+                    pools.setdefault(key, []).append(agent)
+        run = score_run(case, record, model_name=model_name, variant=variant)
+        if on_result is not None:
+            on_result(run)
+        return run
+
     aggregates: list[CaseAggregate] = []
+    jobs: list[tuple[CaseAggregate, Awaitable[CaseRun] | CaseRun]] = []
     for case in cases:
         for variant in select_variants(case, variants):
-            context = {**dict(run_context or {}), **case.run.variants[variant]}
+            context = {**case.run.run_context, **dict(run_context or {}), **case.run.variants[variant]}
             aggregate = CaseAggregate(case=case, variant=variant)
-            for model_name in (list(models) if models else case.models):
-                # Reuse an agent only for the same LLM, run_context and stub mode
-                # (stubbing replaces the agent's specialist lookup for good).
-                key = (model_name, json.dumps(context, sort_keys=True, default=str), case.run.stub_specialists)
-                try:
-                    if key not in agents:
-                        agents[key] = await agent_factory(model_name, context)
-                    record = await run_turn(case, agents[key], variant=variant, user_id=user_id)
-                except Exception as exc:  # noqa: BLE001 - one bad run must not end the eval
-                    record = RunRecord(error=f"{type(exc).__name__}: {exc}"[:500])
-                run = score_run(case, record, model_name=model_name, variant=variant)
-                if on_result is not None:
-                    on_result(run)
-                aggregate.runs.append(run)
             aggregates.append(aggregate)
+            for model_name in list(models) if models else case.models:
+                stored = finished.get((case.id, variant, model_name))
+                job = run_from_json(case, stored) if stored is not None else run_one(case, variant, model_name, context)
+                jobs.append((aggregate, job))
+
+    # gather keeps the order of ``pending``, which is the order of ``jobs``.
+    results = iter(await asyncio.gather(*(job for _, job in jobs if not isinstance(job, CaseRun))))
+    for aggregate, job in jobs:
+        aggregate.runs.append(job if isinstance(job, CaseRun) else next(results))
     return aggregates
+
+
+def run_from_json(case: EvalCase, row: Mapping[str, Any]) -> CaseRun:
+    """A finished run restored from its ``run_to_json`` row (``--resume``): its stored checks, not re-scored."""
+    timing_row = row.get("timing") or {}
+    timing = TurnTiming(
+        wall_seconds=float(timing_row.get("wall_seconds") or 0.0),
+        calls=[
+            TimedCall(kind=c["kind"], name=c.get("name", ""), stage=c.get("stage", ""), seconds=float(c["seconds"]))
+            for c in timing_row.get("calls") or []
+            if isinstance(c, Mapping) and "kind" in c and "seconds" in c
+        ],
+    )
+    record = RunRecord(
+        reply=str(row.get("reply") or ""),
+        tool_names=list(row.get("tool_calls") or []),
+        rounds=int(row.get("rounds") or 0),
+        seconds=float(row.get("seconds") or 0.0),
+        cancelled=bool(row.get("cancelled")),
+        error=str(row.get("error") or ""),
+        timing=timing,
+    )
+    score = row.get("score") or {}
+    details = score.get("details") or {}
+    checks = [
+        CheckResult(name, value, details.get(name) or {}, "")
+        for name, value in score.items()
+        if name not in ("total", "details")
+    ]
+    return CaseRun(case=case, model_name=str(row.get("model") or ""), variant=str(row.get("arm") or ""),
+                   record=record, checks=checks, stored=dict(row))
 
 
 def suite_average(aggregates: list[CaseAggregate]) -> float:

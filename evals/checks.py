@@ -16,8 +16,9 @@
 | ``expected_tables``    | ``tables``    | tables the turn settled on (Databot cards; Warehouse SQL tables, else staged models), by model name |
 | ``expected_reply``     | ``reply``     | the trimmed reply equals this string exactly              |
 | ``expect_sql_runs``    | ``sql_runs``  | the approved SQL executed without error (Databot or Warehouse) |
-| ``expected_sql_tables`` | ``sql_tables`` | every expected table is read by the reply's ``proposed_sql`` |
+| ``expected_sql_tables`` | ``sql_tables`` | every expected table is read by the reply's ``proposed_sql`` (``{"any_of": [[...], ...]}``: the best-matching table set) |
 | ``expect_sql_compiles`` | ``sql_compiles`` | share of the reply's ``proposed_sql`` that Trino can plan (``EXPLAIN``; nothing runs) |
+| ``expect_sql_result``  | ``sql_result`` | the reply's first ``proposed_sql`` returns the same numbers as the case's ``reference_sql`` (both run on Trino over a fixed window); opt-in, no shipped batch sets it |
 
 A case scores the mean of its checks. A check that does not apply to a run
 (for example ``recall`` when no model is expected) is left out of the mean.
@@ -25,6 +26,7 @@ A case scores the mean of its checks. A check that does not apply to a run
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -301,15 +303,25 @@ def sql_tables(sql: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _table_sets(raw: Any) -> list[list[str]]:
+    """``expected_sql_tables`` as alternative table sets: a list is one set; ``{"any_of": [...]}`` several."""
+    sets = raw["any_of"] if isinstance(raw, dict) else [raw]
+    return [[".".join(str(t).lower().split(".")[-2:]) for t in tables] for tables in sets]
+
+
 def check_sql_tables(case: EvalCase, run: RunRecord) -> CheckResult:
-    expected = [".".join(str(t).lower().split(".")[-2:]) for t in case.expect["expected_sql_tables"]]
+    alternatives = _table_sets(case.expect["expected_sql_tables"])
     statements = reply_sql(run.reply)
     read = list(dict.fromkeys(t for s in statements for t in sql_tables(s)))
     if not statements:
-        return CheckResult("sql_tables", 0.0, {"expected": expected, "actual": []}, "sql_tables: no proposed_sql")
-    hit = [t for t in expected if t in read]
-    score = len(hit) / len(expected) if expected else 1.0
-    return CheckResult("sql_tables", score, {"expected": expected, "actual": read},
+        return CheckResult("sql_tables", 0.0, {"expected": alternatives[0], "actual": []}, "sql_tables: no proposed_sql")
+
+    def share(tables: list[str]) -> float:
+        return sum(t in read for t in tables) / len(tables) if tables else 1.0
+
+    # Several accepted answers (models) can each read their own tables: score the closest set.
+    expected = max(alternatives, key=share)
+    return CheckResult("sql_tables", share(expected), {"expected": expected, "actual": read},
                        f"sql_tables: expected={expected} read={read}")
 
 
@@ -323,6 +335,140 @@ def explain_sql(sql: str) -> str:
     except Exception as exc:  # noqa: BLE001 - the error text is the result
         return f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"[:200]
     return ""
+
+
+#: The window ``${start_dt}`` / ``${end_dt}`` stand for when ``sql_result`` runs SQL.
+#: ``EVAL_SQL_RESULT_WINDOW=YYYY-MM-DD,YYYY-MM-DD`` overrides it.
+SQL_RESULT_WINDOW = ("2026-11-01", "2026-11-07")
+SQL_RESULT_ROW_LIMIT = 1000
+#: Relative difference under which two values count as equal.
+SQL_RESULT_TOLERANCE = 0.005
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def sql_result_window() -> tuple[str, str]:
+    raw = os.environ.get("EVAL_SQL_RESULT_WINDOW", "").strip()
+    if raw:
+        start, _, end = raw.partition(",")
+        return start.strip(), end.strip()
+    return SQL_RESULT_WINDOW
+
+
+def run_select(sql: str) -> dict[str, Any]:
+    """Run one read-only SELECT on Trino with the eval window filled in: ``{"columns", "rows"}``."""
+    from tahoepilot.tools.data.sql_guard import validate_select_sql
+    from tahoepilot.tools.data.trino import _execute_query
+
+    start, end = sql_result_window()
+    filled = sql.replace("${start_dt}", start).replace("${end_dt}", end).rstrip().rstrip(";")
+    return _execute_query(validate_select_sql(filled), limit=SQL_RESULT_ROW_LIMIT)
+
+
+def _number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _day(value: Any) -> str | None:
+    text = str(value) if value is not None else ""
+    return text[:10] if _DAY.match(text) else None
+
+
+def _day_column(result: dict[str, Any]) -> str | None:
+    """The first column whose values are all dates (``YYYY-MM-DD...``)."""
+    rows = result.get("rows") or []
+    for column in result.get("columns") or []:
+        values = [row.get(column) for row in rows if row.get(column) is not None]
+        if values and all(_day(v) for v in values):
+            return column
+    return None
+
+
+def _numeric_columns(result: dict[str, Any], skip: str | None) -> list[str]:
+    rows = result.get("rows") or []
+    out = []
+    for column in result.get("columns") or []:
+        if column == skip:
+            continue
+        values = [row.get(column) for row in rows if row.get(column) is not None]
+        if values and all(_number(v) is not None for v in values):
+            out.append(column)
+    return out
+
+
+def _close(a: float | None, b: float | None) -> bool:
+    a, b = a or 0.0, b or 0.0
+    return abs(a - b) <= SQL_RESULT_TOLERANCE * max(abs(a), abs(b)) or abs(a - b) < 1e-9
+
+
+def _by_day(result: dict[str, Any], day: str, column: str) -> dict[str, float]:
+    """``column`` summed per day (rows split by other dimensions are added up)."""
+    totals: dict[str, float] = {}
+    for row in result.get("rows") or []:
+        key = _day(row.get(day))
+        if key is not None:
+            totals[key] = totals.get(key, 0.0) + (_number(row.get(column)) or 0.0)
+    return totals
+
+
+def compare_results(reference: dict[str, Any], actual: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
+    """How well ``actual`` reproduces ``reference``'s measure; ``None`` when it cannot be judged.
+
+    The measure is the reference's last numeric column. With a date column on both sides,
+    the score is the share of the reference's days on which some numeric column of
+    ``actual`` matches (the best column counts); otherwise the window totals are compared.
+    """
+    ref_day = _day_column(reference)
+    measures = _numeric_columns(reference, ref_day)
+    if not reference.get("rows") or not measures:
+        return None, {"reason": "the reference returned no numeric rows in the window"}
+    measure = measures[-1]
+    act_day = _day_column(actual)
+    candidates = _numeric_columns(actual, act_day)
+    if not candidates:
+        return 0.0, {"reason": "the reply's SQL returned no numeric column", "measure": measure}
+    if ref_day and act_day:
+        expected = _by_day(reference, ref_day, measure)
+        best_column, best = "", 0.0
+        for column in candidates:
+            got = _by_day(actual, act_day, column)
+            share = sum(_close(got.get(d), v) for d, v in expected.items()) / len(expected)
+            if share > best:
+                best_column, best = column, share
+        return best, {"mode": "per_day", "measure": measure, "matched_column": best_column, "days": len(expected)}
+    total = sum(_number(row.get(measure)) or 0.0 for row in reference["rows"])
+    for column in candidates:
+        got = sum(_number(row.get(column)) or 0.0 for row in actual.get("rows") or [])
+        if _close(got, total):
+            return 1.0, {"mode": "total", "measure": measure, "matched_column": column}
+    return 0.0, {"mode": "total", "measure": measure, "reference_total": total}
+
+
+def check_sql_result(case: EvalCase, run: RunRecord) -> CheckResult:
+    if not case.expect["expect_sql_result"]:
+        return CheckResult("sql_result", None, {}, "")
+    if not case.reference_sql:
+        return CheckResult("sql_result", None, {}, "sql_result: the case has no reference_sql")
+    statements = reply_sql(run.reply)
+    if not statements:
+        return CheckResult("sql_result", 0.0, {}, "sql_result: no proposed_sql")
+    try:
+        reference = run_select(case.reference_sql)
+    except Exception as exc:  # noqa: BLE001 - a broken reference is not the agent's fault
+        return CheckResult("sql_result", None, {"reference_error": str(exc)[:300]},
+                           f"sql_result: reference SQL failed, not scored: {str(exc)[:120]}")
+    try:
+        actual = run_select(statements[0])
+    except Exception as exc:  # noqa: BLE001 - the error is the result
+        return CheckResult("sql_result", 0.0, {"error": str(exc)[:300]}, f"sql_result: the reply's SQL failed: {str(exc)[:120]}")
+    score, details = compare_results(reference, actual)
+    if score is None:
+        return CheckResult("sql_result", None, details, f"sql_result: not scored ({details['reason']})")
+    return CheckResult("sql_result", score, details, f"sql_result: {score:.2f} ({details})")
 
 
 def check_sql_compiles(case: EvalCase, run: RunRecord) -> CheckResult:
@@ -354,6 +500,7 @@ CHECKS: list[tuple[tuple[str, ...], Callable[[EvalCase, RunRecord], CheckResult]
     (("expect_sql_runs",), check_sql_runs),
     (("expected_sql_tables",), check_sql_tables),
     (("expect_sql_compiles",), check_sql_compiles),
+    (("expect_sql_result",), check_sql_result),
 ]
 
 
@@ -388,19 +535,30 @@ def validate_case(case: EvalCase) -> None:
         decisions = _decisions(expect["expected_decision"])
         if not decisions or any(d not in DECISIONS for d in decisions):
             raise ValueError(f"{label}: expected_decision must be one of {DECISIONS} (or a list of them)")
-    for key in ("expected_tools", "expected_routes", "allowed_tools", "forbidden_tools", "expected_tables",
-                "expected_sql_tables"):
+    for key in ("expected_tools", "expected_routes", "allowed_tools", "forbidden_tools", "expected_tables"):
         if key in expect and not isinstance(expect[key], list):
             raise ValueError(f"{label}: {key} must be a list")
+    if "expected_sql_tables" in expect:
+        raw = expect["expected_sql_tables"]
+        alternatives = raw.get("any_of") if isinstance(raw, dict) and set(raw) == {"any_of"} else None
+        if not isinstance(raw, list) and not (
+            isinstance(alternatives, list) and alternatives and all(isinstance(a, list) for a in alternatives)
+        ):
+            raise ValueError(f"{label}: expected_sql_tables must be a list or {{\"any_of\": [[tables], ...]}}")
     if "expected_models" in expect and not isinstance(expect["expected_models"], (list, str)):
         raise ValueError(f"{label}: expected_models must be a list of dbt model names ([] = expect null)")
     if "expected_reply" in expect and not isinstance(expect["expected_reply"], str):
         raise ValueError(f"{label}: expected_reply must be a string")
-    for key in ("expect_sql_runs", "expect_sql_compiles"):
+    for key in ("expect_sql_runs", "expect_sql_compiles", "expect_sql_result"):
         if key in expect and not isinstance(expect[key], bool):
             raise ValueError(f"{label}: {key} must be true or false")
     if "answer" in expect and not isinstance(expect["answer"], dict):
         raise ValueError(f"{label}: answer must be an object of expected JSON fields")
+    for key, value in (expect.get("answer") or {}).items():
+        if isinstance(value, dict) and (
+            set(value) != {"any_of"} or not isinstance(value["any_of"], list) or not value["any_of"]
+        ):
+            raise ValueError(f"{label}: answer.{key} as an object must be {{\"any_of\": [<alternatives>]}}")
     for key in ("total_rounds", "max_delegations", "max_tool_calls"):
         if key in expect and (not isinstance(expect[key], int) or expect[key] < 0):
             raise ValueError(f"{label}: {key} must be a non-negative integer")

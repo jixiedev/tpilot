@@ -1,0 +1,166 @@
+version: 2
+
+models:
+  - name: how_many_days_from_a2c_to_cart_imp__e3cdc26a_450a_cc
+    description: >
+      Days from prior add-to-cart to cart impression, with same-day checkout
+      rate, for Tableau Merchant Risk / Consumer Funnel / Custom SQL Query.
+      Logical view over sweeper_pt.requests, core_data.fct_transaction_variations,
+      supply.user_rfm_segment_label_log, and core_data.fct_dau. Grain matches
+      the catalog Custom SQL: one row per (dt, day_gap, rfm_aggregated_segment,
+      rfm_user_segment) with pre-aggregated user counts.
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Consumer Funnel
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,8197ef75-6001-521f-4812-39f5f0348e8e,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/consumer_funnel/how_many_days_from_a2c_to_cart_imp__e3cdc26a_450a_cc.json
+          physical_tables:
+            - core_data.fct_dau
+            - core_data.fct_transaction_variations
+            - supply.user_rfm_segment_label_log
+            - sweeper_pt.requests
+          hive_models:
+            - fct_dau
+            - fct_transaction_variations
+            - user_rfm_segment_label_log
+            - sweeper_pt__requests
+        grain: >
+          One row per (dt, day_gap, rfm_aggregated_segment, rfm_user_segment).
+          users is COUNT of cart-impression users on that slice; order_users
+          is COUNT DISTINCT of those users with a same-day non-LTD order
+          (if_order = 'y'). day_gap is MIN days from any prior A2C
+          (num_a2c_actions > 0, dau_date <= cart-imp dt) to the cart-imp day.
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          requests/buyers dt >= date '2023-01-01' and dau_date >= date
+          '2022-12-01'). Example group-by: dt, day_gap, day_gap_bucket,
+          rfm_aggregated_segment, rfm_user_segment. Summing pre-aggregated
+          users / order_users matches Tableau; checkout_rate is
+          sum(order_users) / sum(users).
+        query_time_filters:
+          - "dt >= date '2023-01-01' (Tableau extract window on requests.dt / fct_transaction_variations.dt; omitted from view SQL)"
+          - "prior A2C lookback: dau_date >= date '2022-12-01' (Tableau extract window on fct_dau; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - day_gap
+          - day_gap_bucket
+          - rfm_aggregated_segment
+          - rfm_user_segment
+        parity_notes:
+          - >
+            Kept is_ltd_product != 'true' for buyers, _tid IN (89, 30371, 33918)
+            for cart impressions, and num_a2c_actions > 0 for prior A2C
+            day_gap cohort.
+          - >
+            Omitted extract windows >= '2023-01-01' (requests / buyers) and
+            dau_date >= '2022-12-01' (fct_dau) as query-time filters.
+          - >
+            view.sql aliases fct_dau.dau_date as dt; this model uses
+            fct_dau.dau_activity_date (cast(dau_date as date)) for the A2C
+            lookback join so keys match date-typed requests.dt / RFM.dt.
+          - >
+            LEFT JOIN order preserved: cart-imp ← buyers ← RFM ← prior A2C.
+            day_gap = min(date_diff('day', prior_a2c.dt, cart_imp.dt)); null
+            when no prior A2C. Inner grain is (dt, user_id, RFM, if_order)
+            before outer rollup.
+          - >
+            day_gap_bucket mirrors Tableau IF/ELSEIF (=0 / <=5 / <=10 / >10);
+            null day_gap falls through to '>10' (same as Tableau ELSE).
+          - >
+            Commented cart_imp_user_type / uid_cnt expressions in view.sql
+            are inactive and omitted.
+          - >
+            Pre-aggregated grain preserved so MetricFlow SUM of users /
+            order_users matches Tableau SUM rollups used in checkout rate.
+    semantic_model:
+      enabled: true
+      name: how_many_days_from_a2c_to_cart_imp_e3cdc26a_450a_cc
+    agg_time_dimension: dt
+    primary_entity: a2c_to_cart_imp_day_gap_slice
+
+    columns:
+      - name: dt
+        description: >
+          Cart-impression business day from sweeper_pt.requests.dt (cast to
+          DATE). Day-grain aggregation time; slice key with day_gap and RFM
+          segments.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: day_gap
+        description: >
+          Minimum days between any prior A2C day (fct_dau with
+          num_a2c_actions > 0, dau_date <= cart-imp dt) and the cart-imp
+          day. Null when the user has no prior A2C in the join range.
+        dimension:
+          type: categorical
+          label: day_gap
+
+      - name: day_gap_bucket
+        description: >
+          Tableau calculated bucket of day_gap: '=0', '<=5', '<=10', or '>10'.
+        dimension:
+          type: categorical
+          label: day gap bucket
+
+      - name: rfm_aggregated_segment
+        description: >
+          Aggregated RFM segment from user_rfm_segment_label_log on the
+          cart-imp day (LEFT JOIN; null when no RFM row).
+        dimension:
+          type: categorical
+          label: rfm_aggregated_segment
+
+      - name: rfm_user_segment
+        description: >
+          User-level RFM segment from user_rfm_segment_label_log on the
+          cart-imp day (LEFT JOIN; null when no RFM row).
+        dimension:
+          type: categorical
+          label: rfm_user_segment
+
+      - name: users
+        description: >
+          Pre-aggregated COUNT of cart-impression users on this
+          (dt, day_gap, RFM) slice. Tableau field "users with imp".
+
+      - name: order_users
+        description: >
+          Pre-aggregated COUNT DISTINCT cart-impression users with a
+          same-day non-LTD order (if_order = 'y') on this slice.
+
+    metrics:
+      - name: users_with_imp
+        type: simple
+        label: users with imp
+        description: >
+          Sum of pre-aggregated cart-impression user counts at the view
+          grain (Tableau "users with imp" / column users).
+        agg: sum
+        expr: users
+        fill_nulls_with: 0
+
+      - name: order_users
+        type: simple
+        label: order_users
+        description: >
+          Sum of pre-aggregated same-day order user counts at the view
+          grain.
+        agg: sum
+        expr: order_users
+        fill_nulls_with: 0
+
+      - name: checkout_rate
+        type: ratio
+        label: checkout rate
+        description: >
+          Same-day checkout rate among cart-impression users:
+          sum(order_users) / sum(users).
+        numerator: order_users
+        denominator: users_with_imp

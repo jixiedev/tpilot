@@ -1,0 +1,485 @@
+version: 2
+
+models:
+  - name: custom_sql_query_core_data__29a07ee2_c85e_2f
+    description: >
+      DAU story logical view (Consumer Data / daustorytempversion /
+      Custom SQL Query). One row per dt × user_type × client ×
+      country_name with pre-aggregated distinct DAU, funnel engagement
+      users (impression, click, wishlist, ATC, cart impression, search
+      impression), and same-day buyers. DAU from fct_dau_w_bots LEFT JOIN
+      non-LTD same-day buyers from fct_transaction_variations (txn day =
+      America/Los_Angeles from transaction_timestamp) and latest
+      dim_region_country snapshot on country_code for country_name.
+      Derived Clients / Country / User_Type columns match catalog calcs.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: daustorytempversion
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,f718ee81-1a65-3ff7-86f9-9c55b3a3c5e8,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/daustorytempversion/custom_sql_query_core_data__29a07ee2_c85e_2f.json
+          physical_tables:
+            - core_data.dim_region_country
+            - core_data.fct_dau_w_bots
+            - core_data.fct_transaction_variations
+          hive_models:
+            - core_data__dim_region_country
+            - fct_dau_w_bots
+            - fct_transaction_variations
+        timezone: UTC
+        grain: >
+          One row per (dt, user_type, client, country_name) plus derived
+          clients, country, user_type_grouped, and helper measure columns.
+          Matches catalog view.sql after user-day join then GROUP BY dt,
+          user_type, client, country_name with count(distinct …)
+          measures; derived dims are deterministic of the group keys.
+        usage: >
+          Group by metric_time / dt plus user_type, user_type_grouped,
+          client, clients, country_name, and/or country. Count measures
+          are pre-aggregated at daily × segment grain; SUM across days
+          does not equal distinct users over a multi-day range (same
+          limitation as the Tableau extract). Apply the 180-day extract
+          lookback at query time. Funnel ratios: ATC User % =
+          atc_users / dau; Click Users % = click_users / dau; Buyers % =
+          buyers / dau; DAU -> Impression = impression_users / dau;
+          Click -> ATC = atc_users / click_users; Impression -> Click =
+          click_users / impression_users; ATC -> Buyer = buyers /
+          atc_users; ATC to Buyer CVR = buyers_1 / atc_users. Avg.*
+          metrics are sum(numerator) / count_distinct(dt_key). Group
+          (Tableau [Grouping] parameter switch) is query-time only —
+          pick country / clients / user_type_grouped or omit for All.
+        query_time_filters:
+          - "dt >= CAST(current_date - interval '180' day AS varchar) on fct_dau_w_bots and fct_transaction_variations (catalog extract lookback; not baked)"
+        query_time_group_by:
+          - dt
+          - user_type
+          - user_type_grouped
+          - client
+          - clients
+          - country_name
+          - country
+        query_time_dimensions:
+          - "Group": >
+              Tableau parameter [Grouping]: All → NULL; Country →
+              country (or country_name); Client → clients; User Type →
+              user_type_grouped. Choose the matching group-by dimension
+              at query time; do not materialize the parameter switch.
+        parity_notes:
+          - "Matched view.sql pre-aggregation at dt × user_type × client × country_name with count(distinct user_id) / conditional distinct engagement and buyer users."
+          - "Omitted extract window dt >= current_date - 180 days on txns and dau (query-time)."
+          - "Baked is_ltd_product like 'false' on fct_transaction_variations (view population filter for buyer join)."
+          - "LEFT JOIN txns on user_id and a.dt = txn_dt; buyer = 1 when same-day non-LTD transaction exists."
+          - "txn_dt = cast(from_unixtime(transaction_timestamp, 'America/Los_Angeles') as date) — matches catalog, not Hive partition dt."
+          - "LEFT JOIN dim_region_country on country_code only (same as catalog); collapsed to latest snapshot via max_by(country_name, dt) to avoid multi-partition fan-out."
+          - "Hive wrappers cast dt to date; joins are date-typed (catalog compared varchar partitions / date(a.dt))."
+          - "Clients / Country / User_Type baked as SELECT columns (deterministic of group keys). Country keep-list includes Tableau typo 'Great Britian'."
+          - "Group (parameter-driven) left as query-time."
+          - "Good User / Buyers 1 / guest_dau / reg_dau / good_guest_user / good_reg_user baked as helper columns for Avg.* and filtered measures."
+          - "Avg.* uses derived metrics = sum(numerator) / count_distinct(dt_key); when grouped by dt this equals the daily total."
+          - "Good Users ratio equals Click Users % (both SUM(click_users)/SUM(dau))."
+          - "Null country_name (unmatched LEFT JOIN) maps country to 'ROW' (same as Tableau IF else branch)."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_core_data_29a07ee2_c85e_2f
+    agg_time_dimension: dt
+    primary_entity: daustory_core_data_day
+
+    columns:
+      - name: dt
+        description: >
+          Activity calendar day from fct_dau_w_bots (Hive partition cast
+          to date). Anchors DAU membership, engagement counts, and
+          same-day buyer join via America/Los_Angeles txn_dt.
+        granularity: day
+        dimension:
+          type: time
+          label: Date
+          is_partition: true
+
+      - name: dt_key
+        description: >
+          Varchar copy of dt for count_distinct day denominators in
+          Avg.* metrics (MetricFlow cannot countd the time dimension
+          directly).
+        dimension:
+          type: categorical
+          label: Date key
+
+      - name: user_type
+        description: >
+          DAU registration class raw code (Registered, Guest,
+          Unclassified, Bot).
+        dimension:
+          type: categorical
+          label: User Type
+
+      - name: user_type_grouped
+        description: >
+          User type with Guest and Unclassified remapped to Guest
+          (catalog User_Type).
+        dimension:
+          type: categorical
+          label: User_Type
+
+      - name: client
+        description: >
+          Client / platform code (androidapp, iosapp, ipadapp,
+          androidinstantapp, mobileweb, web, …).
+        dimension:
+          type: categorical
+          label: Client
+
+      - name: clients
+        description: >
+          Client rollup: Android / iOS / Mobileweb / Web / Others
+          (catalog Clients).
+        dimension:
+          type: categorical
+          label: Clients
+
+      - name: country_name
+        description: >
+          Display country name from latest dim_region_country snapshot
+          for the DAU country_code. Null when no geo match.
+        dimension:
+          type: categorical
+          label: Country Name
+
+      - name: country
+        description: >
+          Named-country keep-list vs ROW rollup of country_name
+          (catalog Country; keep-list includes Tableau typo
+          Great Britian).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: dau
+        description: >
+          count(distinct user_id) at dt × user_type × client ×
+          country_name.
+      - name: impression_users
+        description: >
+          count(distinct user_id) where num_impressions > 0 at view grain.
+      - name: click_users
+        description: >
+          count(distinct user_id) where num_clicks > 0 at view grain.
+      - name: wishlist_users
+        description: >
+          count(distinct user_id) where num_wishlists > 0 at view grain.
+      - name: atc_users
+        description: >
+          count(distinct user_id) where num_a2c_actions > 0 at view grain.
+      - name: cart_imp_users
+        description: >
+          count(distinct user_id) where num_cart_impressions > 0 at
+          view grain.
+      - name: search_imp_users
+        description: >
+          count(distinct user_id) where num_search_impressions > 0 at
+          view grain.
+      - name: buyers
+        description: >
+          count(distinct user_id) with same-day non-LTD transaction
+          (buyer flag) at view grain.
+      - name: buyers_1
+        description: >
+          buyers when user_type = Registered, else 0 (catalog Buyers 1).
+      - name: good_user
+        description: >
+          click_users when click_users > 0 or atc_users > 0, else null
+          (catalog Good User).
+      - name: good_guest_user
+        description: >
+          good_user numerator for non-Registered user_type (catalog
+          Avg. Good Guest DAU numerator).
+      - name: good_reg_user
+        description: >
+          good_user numerator for Registered user_type (catalog
+          Avg. Good Reg DAU numerator).
+      - name: guest_dau
+        description: >
+          dau when user_type != Registered, else 0 (catalog Avg. Guest
+          DAU numerator).
+      - name: reg_dau
+        description: >
+          dau when user_type = Registered, else 0 (catalog Avg. Reg DAU
+          numerator).
+
+    metrics:
+      - name: dau
+        type: simple
+        label: DAU
+        description: >
+          Sum of pre-aggregated distinct DAU counts at the queried
+          grain (Tableau SUM([DAU])).
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: impression_users
+        type: simple
+        label: Impression User
+        description: >
+          Sum of pre-aggregated distinct impression-user counts
+          (Tableau SUM([Impression User])).
+        agg: sum
+        expr: impression_users
+        fill_nulls_with: 0
+
+      - name: click_users
+        type: simple
+        label: Click User
+        description: >
+          Sum of pre-aggregated distinct click-user counts
+          (Tableau SUM([Click User])).
+        agg: sum
+        expr: click_users
+        fill_nulls_with: 0
+
+      - name: wishlist_users
+        type: simple
+        label: wishlist_users
+        description: >
+          Sum of pre-aggregated distinct wishlist-user counts
+          (Tableau SUM([wishlist_users])).
+        agg: sum
+        expr: wishlist_users
+        fill_nulls_with: 0
+
+      - name: atc_users
+        type: simple
+        label: ATC User
+        description: >
+          Sum of pre-aggregated distinct ATC-user counts
+          (Tableau SUM([ATC User])).
+        agg: sum
+        expr: atc_users
+        fill_nulls_with: 0
+
+      - name: cart_imp_users
+        type: simple
+        label: Cart Impression User
+        description: >
+          Sum of pre-aggregated distinct cart-impression-user counts
+          (Tableau SUM([Cart Impression User])).
+        agg: sum
+        expr: cart_imp_users
+        fill_nulls_with: 0
+
+      - name: search_imp_users
+        type: simple
+        label: Search Impression User
+        description: >
+          Sum of pre-aggregated distinct search-impression-user counts
+          (Tableau SUM([Search Impression User])).
+        agg: sum
+        expr: search_imp_users
+        fill_nulls_with: 0
+
+      - name: buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of pre-aggregated distinct same-day buyer counts
+          (Tableau SUM([Buyers])).
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: buyers_1
+        type: simple
+        label: Buyers 1
+        description: >
+          Sum of buyers when user_type = Registered, else 0
+          (Tableau Buyers 1).
+        agg: sum
+        expr: buyers_1
+        fill_nulls_with: 0
+
+      - name: good_user
+        type: simple
+        label: Good User
+        description: >
+          Sum of click_users on rows where click_users > 0 or
+          atc_users > 0 (Tableau Good User).
+        agg: sum
+        expr: good_user
+        fill_nulls_with: 0
+
+      - name: good_guest_user
+        type: simple
+        label: Good Guest User
+        description: >
+          Sum of good_user numerator for non-Registered user_type.
+        agg: sum
+        expr: good_guest_user
+        fill_nulls_with: 0
+
+      - name: good_reg_user
+        type: simple
+        label: Good Reg User
+        description: >
+          Sum of good_user numerator for Registered user_type.
+        agg: sum
+        expr: good_reg_user
+        fill_nulls_with: 0
+
+      - name: guest_dau
+        type: simple
+        label: Guest DAU
+        description: >
+          Sum of dau when user_type != Registered, else 0.
+        agg: sum
+        expr: guest_dau
+        fill_nulls_with: 0
+
+      - name: reg_dau
+        type: simple
+        label: Reg DAU
+        description: >
+          Sum of dau when user_type = Registered, else 0.
+        agg: sum
+        expr: reg_dau
+        fill_nulls_with: 0
+
+      - name: distinct_days
+        type: simple
+        label: Distinct Days
+        description: >
+          count_distinct(dt_key) for Avg.* denominators (Tableau
+          countd([Date])).
+        agg: count_distinct
+        expr: dt_key
+
+      - name: atc_to_buyer
+        type: ratio
+        label: ATC -> Buyer
+        description: buyers / atc_users (catalog ATC -> Buyer).
+        numerator: buyers
+        denominator: atc_users
+
+      - name: atc_user_pct
+        type: ratio
+        label: ATC User %
+        description: atc_users / dau (catalog ATC User %).
+        numerator: atc_users
+        denominator: dau
+
+      - name: atc_to_buyer_cvr
+        type: ratio
+        label: ATC to Buyer CVR
+        description: >
+          buyers_1 / atc_users (catalog ATC to Buyer CVR; Registered
+          buyers only in numerator).
+        numerator: buyers_1
+        denominator: atc_users
+
+      - name: buyers_pct
+        type: ratio
+        label: Buyers %
+        description: buyers / dau (catalog Buyers %).
+        numerator: buyers
+        denominator: dau
+
+      - name: click_to_atc
+        type: ratio
+        label: Click -> ATC
+        description: atc_users / click_users (catalog Click -> ATC).
+        numerator: atc_users
+        denominator: click_users
+
+      - name: click_users_pct
+        type: ratio
+        label: Click Users %
+        description: click_users / dau (catalog Click Users %).
+        numerator: click_users
+        denominator: dau
+
+      - name: dau_to_impression
+        type: ratio
+        label: DAU -> Impression
+        description: >
+          impression_users / dau (catalog DAU -> Impression).
+        numerator: impression_users
+        denominator: dau
+
+      - name: good_users
+        type: ratio
+        label: Good Users
+        description: >
+          click_users / dau (catalog Good Users; same ratio as
+          Click Users %).
+        numerator: click_users
+        denominator: dau
+
+      - name: impression_to_click
+        type: ratio
+        label: Impression -> Click
+        description: >
+          click_users / impression_users (catalog Impression -> Click).
+        numerator: click_users
+        denominator: impression_users
+
+      - name: avg_all_dau
+        type: derived
+        label: Avg. All DAU
+        description: >
+          sum(dau) / countd(dt) (catalog Avg. All DAU).
+        expr: dau / nullif(distinct_days, 0)
+        input_metrics:
+          - name: dau
+          - name: distinct_days
+
+      - name: avg_good_dau
+        type: derived
+        label: Avg. Good DAU
+        description: >
+          sum(good_user) / countd(dt) (catalog Avg. Good DAU).
+        expr: good_user / nullif(distinct_days, 0)
+        input_metrics:
+          - name: good_user
+          - name: distinct_days
+
+      - name: avg_good_guest_dau
+        type: derived
+        label: Avg. Good Guest DAU
+        description: >
+          sum(good_guest_user) / countd(dt) (catalog Avg. Good Guest
+          DAU).
+        expr: good_guest_user / nullif(distinct_days, 0)
+        input_metrics:
+          - name: good_guest_user
+          - name: distinct_days
+
+      - name: avg_good_reg_dau
+        type: derived
+        label: Avg. Good Reg DAU
+        description: >
+          sum(good_reg_user) / countd(dt) (catalog Avg. Good Reg DAU).
+        expr: good_reg_user / nullif(distinct_days, 0)
+        input_metrics:
+          - name: good_reg_user
+          - name: distinct_days
+
+      - name: avg_guest_dau
+        type: derived
+        label: Avg. Guest DAU
+        description: >
+          sum(guest_dau) / countd(dt) (catalog Avg. Guest DAU).
+        expr: guest_dau / nullif(distinct_days, 0)
+        input_metrics:
+          - name: guest_dau
+          - name: distinct_days
+
+      - name: avg_reg_dau
+        type: derived
+        label: Avg. Reg DAU
+        description: >
+          sum(reg_dau) / countd(dt) (catalog Avg. Reg DAU).
+        expr: reg_dau / nullif(distinct_days, 0)
+        input_metrics:
+          - name: reg_dau
+          - name: distinct_days

@@ -1,0 +1,705 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__55a58ca3_0298_78
+    description: >
+      Agent Success Manager Tools Custom SQL Query logical view for Tableau
+      Customer Support / Agent Success Manager Tools / Custom SQL Query.
+      Ticket-level grain over customer_support.ticket_truth_nholmes via
+      ref ticket_truth_nholmes. Catalog view.sql is select * with a
+      5-month creation lookback; lookback is query-time here so MetricFlow
+      can filter freely.
+    config:
+      meta:
+        tableau:
+          project: Customer Support
+          workbook: Agent Success Manager Tools
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,83ed86d0-9711-935c-8dc7-117cac4f6a9b,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/customer_support/agent_success_manager_tools/custom_sql_query_sweeper__55a58ca3_0298_78.json
+          physical_tables:
+            - customer_support.ticket_truth_nholmes
+          hive_models:
+            - ticket_truth_nholmes
+        timezone: UTC
+        grain: >
+          One row per ticket_id (same as ticket_truth_nholmes). Catalog
+          view.sql is select * at that grain.
+        usage: >
+          Example group-by: metric_time__day (creation_day), parent_issue_type_string,
+          issue_type_string, locale, vendor, contact_type, ticket_refunded,
+          buyer_lifecycle, loyalty, queue_name, owner_name. Dimension Selector
+          and Time Series Selector are Tableau parameters — pick the matching
+          dimension / metric_time grain at query time; do not materialize the
+          CASE. Apply extract window at query time:
+          creation_day > date_add('month', -5, current_date).
+        query_time_filters:
+          - "creation_day > date_add('month', -5, current_date) (Tableau extract lookback; not baked into the view)"
+          - "Mature Day: date_trunc('day', ticket_creation_time) < current_date - 2 (TODAY()-relative; query-time)"
+          - "Mature M1 Retention: ticket creation < current_date - 56 days (query-time)"
+          - "Hours to Resolution within Percentile / Selected Percentile (PERCENTILE + parameter; query-time)"
+        query_time_group_by:
+          - "Dimension Selector → parent_issue_type_string | issue_type_string | locale | vendor | contact_type | ticket_refunded | buyer_lifecycle | loyalty | queue_name | null"
+          - "Time Series Selector → metric_time__day | metric_time__week | metric_time__month | metric_time__quarter on creation_day"
+        parity_notes:
+          - "Omitted extract window date(from_unixtime(creation_time)) > date_add('month', -5, current_date) as query-time filter on creation_day."
+          - "creation_date (varchar YYYY-MM-DD) is categorical; creation_day (date) is agg_time_dimension with a distinct label to avoid duplicate dimension labels."
+          - "creation_month cast to date; granularity month (month-start from physical table)."
+          - "retained_m1 is not on ticket_truth_nholmes — M1 Purchase Retention omitted."
+          - "Calculation1 (ZN/LOOKUP table calc) omitted — Tableau table calculation."
+          - "Hours to Resolution for Selected Percentile / within Percentile omitted — parameter + FIXED PERCENTILE table calc."
+          - "Mature Day / Mature M1 Retention omitted — TODAY()-relative; apply as query-time filters."
+          - "Dimension / Time Series parameter CASE fields omitted — choose underlying dimensions / metric_time grain at query time."
+          - "Total Escalated Tickets uses escalations > 0 (Escalated to Internal), not case escalations when TRUE (bound_formula corrupt vs formula)."
+          - "detractors/promoters use sum of row-level 0/1 flags from cs_nps thresholds (0–6 / 9–10); bound_formula sum(cs_nps) was corrupt vs formula."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_55a58ca3_0298_78
+    agg_time_dimension: creation_day
+
+    columns:
+      - name: ticket_id
+        description: >
+          Sweeper / MD commerce ticket id. Primary grain of this view
+          (one row per ticket).
+        data_tests:
+          - not_null
+          - unique
+        entity:
+          type: primary
+          name: ticket
+          description: One CS ticket at Agent Success Manager Tools view grain.
+
+      - name: user_id
+        description: Buyer user id from the ticket.
+        entity:
+          type: foreign
+          name: user
+          description: Buyer user identifier.
+
+      - name: merchant_id
+        description: Merchant id from linked PPCX order line (nullable).
+        entity:
+          type: foreign
+          name: merchant
+          description: Merchant identifier from linked order line.
+
+      - name: transaction_id
+        description: Commerce transaction id (nullable).
+        entity:
+          type: foreign
+          name: transaction
+          description: Commerce transaction identifier.
+
+      - name: variation_id
+        description: Order line variation id (nullable).
+        entity:
+          type: foreign
+          name: variation
+          description: Commerce order line variation identifier.
+
+      - name: first_queue_id
+        description: First non-null logical queue id.
+        entity:
+          type: foreign
+          name: logical_queue
+          description: First assigned MD logical queue for the ticket.
+
+      - name: creation_day
+        description: >
+          Calendar day of ticket creation (date). Default metric time —
+          matches view.sql date(from_unixtime(creation_time)). Label is
+          intentionally not creation_date (that label is reserved for the
+          varchar physical column below).
+        granularity: day
+        dimension:
+          type: time
+          label: Ticket creation day
+
+      - name: creation_date
+        description: >
+          Ticket creation calendar day as YYYY-MM-DD varchar from the
+          physical table. Catalog dimension creation_date.
+        dimension:
+          type: categorical
+          label: creation_date
+
+      - name: creation_month
+        description: >
+          Month-start date of ticket creation (date_trunc month). True
+          grain is month.
+        granularity: month
+        dimension:
+          type: time
+          label: creation_month
+
+      - name: ticket_creation_time_string
+        description: Display string of creation_time (session timezone).
+        dimension:
+          type: categorical
+          label: ticket_creation_time_string
+
+      - name: most_recent_reply_time_string
+        description: Display string of most_recent_reply.
+        dimension:
+          type: categorical
+          label: most_recent_reply_time_string
+
+      - name: locale
+        description: Buyer / ticket locale.
+        dimension:
+          type: categorical
+          label: locale
+
+      - name: owner_name
+        description: Human-readable owner label (Vendor, Merchant, WA, Unknown).
+        dimension:
+          type: categorical
+          label: owner_name
+
+      - name: queue_name
+        description: Display name of first CS logical queue.
+        dimension:
+          type: categorical
+          label: queue_name
+
+      - name: vendor
+        description: BPO vendor code from queue dim.
+        dimension:
+          type: categorical
+          label: vendor
+
+      - name: contact_type
+        description: Channel classification (Live Chat or Regular MD Ticket).
+        dimension:
+          type: categorical
+          label: contact_type
+
+      - name: issue_type_string
+        description: Human-readable child / leaf issue type path.
+        dimension:
+          type: categorical
+          label: issue_type_string
+
+      - name: parent_issue_type_string
+        description: Parent / L1 issue-type label (INR, Order Status, etc.).
+        dimension:
+          type: categorical
+          label: Parent Issue Type
+
+      - name: fcr
+        description: >
+          First Contact Resolution flag (0/1). Unreliable upstream (often 0).
+        dimension:
+          type: categorical
+          label: First Contact Resolution
+
+      - name: refunded
+        description: Whether linked PPCX order line has a refund (boolean).
+        dimension:
+          type: categorical
+          label: refunded
+
+      - name: ticket_refunded
+        description: >
+          Tableau Ticket Refunded — Yes when refunded is true, else No.
+        dimension:
+          type: categorical
+          label: Ticket Refunded
+
+      - name: buyer_lifecycle
+        description: Buyer lifecycle at transaction time.
+        dimension:
+          type: categorical
+          label: buyer_lifecycle
+
+      - name: loyalty
+        description: >
+          Tableau Loyalty — Loyal when loyal_flag = 1, Non-Loyal when 0.
+        dimension:
+          type: categorical
+          label: Loyalty
+
+      - name: team
+        description: Comma-separated distinct CS agent names on the ticket.
+        dimension:
+          type: categorical
+          label: team
+
+      - name: wgm
+        description: White Glove Merchant flag (0/1).
+        dimension:
+          type: categorical
+          label: wgm
+
+      - name: wss
+        description: Merchant Wish Standards Score tier.
+        dimension:
+          type: categorical
+          label: wss
+
+      - name: escalated_to_internal
+        description: >
+          Tableau Escalated to Internal — true when escalations > 0.
+        dimension:
+          type: categorical
+          label: Escalated to Internal
+
+      - name: hours_to_resolution_bucket
+        description: >
+          Tableau Hours to Resolution Bucket — round(hours_to_resolution).
+        dimension:
+          type: categorical
+          label: Hours to Resolution Bucket
+
+      - name: ticket_has_csat
+        description: >
+          Tableau Ticket Has CSAT — false when csat is null, else true.
+        dimension:
+          type: categorical
+          label: Ticket Has CSAT
+
+      - name: zendesk_ticket
+        description: >
+          Tableau Zendesk Ticket — false when zendesk_ticket_id is null,
+          else true.
+        dimension:
+          type: categorical
+          label: Zendesk Ticket
+
+      - name: csat
+        description: CSAT score 1–5 (null when no survey).
+
+      - name: cs_nps
+        description: CS NPS score 0–10 (null when no survey).
+
+      - name: cs_solves
+        description: Count of CS admin solve/close events.
+
+      - name: cs_reply_only
+        description: Count of CS admin reply-only events.
+
+      - name: merchant_actions
+        description: Count of merchant ticket events.
+
+      - name: wa_solves
+        description: Count of Wish Assistant / auto close events.
+
+      - name: live_chat_interactions
+        description: Count of live-chat messages.
+
+      - name: delegated_to_merchant
+        description: Count of CS-to-merchant delegation events.
+
+      - name: escalations
+        description: Count of internal escalation events.
+
+      - name: appeals_to_wish
+        description: Count of merchant appeal-to-Wish events.
+
+      - name: reopens
+        description: Count of ticket reopen events.
+
+      - name: hours_to_resolution
+        description: Elapsed hours from creation to most_recent_reply.
+
+      - name: hours_to_first_reply
+        description: Elapsed hours from creation to first_reply.
+
+      - name: creation_time
+        description: Unix epoch seconds (UTC) of ticket creation.
+
+      - name: first_reply
+        description: Unix epoch seconds of first agent-side reply.
+
+      - name: most_recent_reply
+        description: Unix epoch seconds of latest non-user reply/close.
+
+      - name: owner
+        description: Analytics-derived ownership code (1–4).
+
+      - name: last_issue_type
+        description: Most recent ticket issue-type id.
+
+      - name: is_cs
+        description: CS-queue flag from logical queue dim (0/1/null).
+
+      - name: loyal_flag
+        description: Buyer loyalty flag (0/1/null).
+
+      - name: zendesk_ticket_id
+        description: Optional Zendesk ticket id (often null).
+
+      - name: detractor
+        description: >
+          Row-level detractor flag — 1 when cs_nps in 0–6, else 0.
+
+      - name: promoter
+        description: >
+          Row-level promoter flag — 1 when cs_nps in 9–10, else 0.
+
+      - name: cs_nps_response
+        description: 1 when cs_nps is non-null, else 0.
+
+      - name: csat_response
+        description: 1 when csat is non-null, else 0.
+
+      - name: wa_ticket_flag
+        description: 1 when owner_name = 'WA', else 0.
+
+      - name: escalated_ticket_flag
+        description: 1 when escalations > 0, else 0.
+
+      - name: refunded_ticket_flag
+        description: 1 when refunded is true, else 0.
+
+      - name: inr_ticket_id
+        description: ticket_id when Parent Issue Type is INR, else null.
+
+      - name: snad_ticket_id
+        description: >
+          ticket_id when Parent Issue Type is 'Issue with Item', else null.
+
+    metrics:
+      - name: absolute_count_of_support_tickets
+        type: simple
+        label: Absolute Count of Support Tickets
+        description: count(ticket_id) at ticket grain.
+        agg: count
+        expr: ticket_id
+        fill_nulls_with: 0
+
+      - name: absolute_count_of_csat_surveys
+        type: simple
+        label: Absolute Count of CSAT Surveys
+        description: count(csat) — tickets with a non-null CSAT score.
+        agg: sum
+        expr: csat_response
+        fill_nulls_with: 0
+
+      - name: distinct_users
+        type: simple
+        label: Distinct Users
+        description: countd(user_id).
+        agg: count_distinct
+        expr: user_id
+
+      - name: nps_surveys
+        type: simple
+        label: nps surveys
+        description: count(cs_nps) — tickets with a non-null CS NPS score.
+        agg: sum
+        expr: cs_nps_response
+        fill_nulls_with: 0
+
+      - name: total_cs_nps_surveys
+        type: simple
+        label: Total CS NPS Surveys
+        description: count(cs_nps) — same definition as nps surveys.
+        agg: sum
+        expr: cs_nps_response
+        fill_nulls_with: 0
+
+      - name: detractor
+        type: simple
+        label: detractor
+        description: >
+          Sum of row-level detractor flag (cs_nps in 0–6 → 1).
+        agg: sum
+        expr: detractor
+        fill_nulls_with: 0
+
+      - name: detractors
+        type: simple
+        label: detractors
+        description: sum([detractor]) — CS NPS detractor ticket count.
+        agg: sum
+        expr: detractor
+        fill_nulls_with: 0
+
+      - name: promoter
+        type: simple
+        label: promoter
+        description: >
+          Sum of row-level promoter flag (cs_nps in 9–10 → 1).
+        agg: sum
+        expr: promoter
+        fill_nulls_with: 0
+
+      - name: promoters
+        type: simple
+        label: promoters
+        description: sum([promoter]) — CS NPS promoter ticket count.
+        agg: sum
+        expr: promoter
+        fill_nulls_with: 0
+
+      - name: pct_of_detractors
+        type: ratio
+        label: "% of Detractors"
+        description: detractors / nps surveys.
+        numerator: detractors
+        denominator: nps_surveys
+
+      - name: pct_of_promoters
+        type: ratio
+        label: "% of Promoters"
+        description: promoters / nps surveys.
+        numerator: promoters
+        denominator: nps_surveys
+
+      - name: cs_nps_score
+        type: derived
+        label: CS NPS Score
+        description: >
+          ([% of Promoters] - [% of Detractors]) * 100 ≡
+          (promoters - detractors) * 100 / nps_surveys.
+        expr: (promoters - detractors) * 100.0 / nullif(nps_surveys, 0)
+        input_metrics:
+          - name: promoters
+          - name: detractors
+          - name: nps_surveys
+
+      - name: average_csat
+        type: simple
+        label: Average CSAT
+        description: avg(csat).
+        agg: average
+        expr: csat
+
+      - name: average_hours_to_first_reply
+        type: simple
+        label: Average Hours to First Reply
+        description: avg(hours_to_first_reply).
+        agg: average
+        expr: hours_to_first_reply
+
+      - name: average_hours_to_resolution
+        type: simple
+        label: Average Hours to Resolution
+        description: avg(hours_to_resolution).
+        agg: average
+        expr: hours_to_resolution
+
+      - name: hours_to_first_reply
+        type: simple
+        label: Hours to First Reply
+        description: Sum of hours_to_first_reply (Tableau default measure agg).
+        agg: sum
+        expr: hours_to_first_reply
+
+      - name: hours_to_resolution
+        type: simple
+        label: Hours to Resolution
+        description: Sum of hours_to_resolution (Tableau default measure agg).
+        agg: sum
+        expr: hours_to_resolution
+
+      - name: cs_reply_only
+        type: simple
+        label: CS Reply Only
+        description: Sum of cs_reply_only event counts.
+        agg: sum
+        expr: cs_reply_only
+        fill_nulls_with: 0
+
+      - name: cs_solves
+        type: simple
+        label: CS Solves
+        description: Sum of cs_solves event counts.
+        agg: sum
+        expr: cs_solves
+        fill_nulls_with: 0
+
+      - name: wa_solves
+        type: simple
+        label: wa_solves
+        description: Sum of wa_solves event counts.
+        agg: sum
+        expr: wa_solves
+        fill_nulls_with: 0
+
+      - name: merchant_actions
+        type: simple
+        label: merchant_actions
+        description: Sum of merchant_actions event counts.
+        agg: sum
+        expr: merchant_actions
+        fill_nulls_with: 0
+
+      - name: live_chat_interactions
+        type: simple
+        label: live_chat_interactions
+        description: Sum of live_chat_interactions.
+        agg: sum
+        expr: live_chat_interactions
+        fill_nulls_with: 0
+
+      - name: delegated_to_merchant
+        type: simple
+        label: delegated_to_merchant
+        description: Sum of delegated_to_merchant event counts.
+        agg: sum
+        expr: delegated_to_merchant
+        fill_nulls_with: 0
+
+      - name: escalations
+        type: simple
+        label: escalations
+        description: Sum of escalations event counts.
+        agg: sum
+        expr: escalations
+        fill_nulls_with: 0
+
+      - name: appeals_to_wish
+        type: simple
+        label: appeals_to_wish
+        description: Sum of appeals_to_wish event counts.
+        agg: sum
+        expr: appeals_to_wish
+        fill_nulls_with: 0
+
+      - name: reopens
+        type: simple
+        label: reopens
+        description: Sum of reopens event counts.
+        agg: sum
+        expr: reopens
+        fill_nulls_with: 0
+
+      - name: total_escalated_tickets
+        type: simple
+        label: Total Escalated Tickets
+        description: >
+          sum(case Escalated to Internal when TRUE then 1 else 0 end).
+        agg: sum
+        expr: escalated_ticket_flag
+        fill_nulls_with: 0
+
+      - name: total_tickets_refunded
+        type: simple
+        label: Total Tickets Refunded
+        description: sum(case refunded when TRUE then 1 else 0 end).
+        agg: sum
+        expr: refunded_ticket_flag
+        fill_nulls_with: 0
+
+      - name: escalation_percent
+        type: ratio
+        label: Escalation Percent
+        description: Total Escalated Tickets / Absolute Count of Support Tickets.
+        numerator: total_escalated_tickets
+        denominator: absolute_count_of_support_tickets
+
+      - name: ticket_refund_rate
+        type: ratio
+        label: Ticket Refund Rate
+        description: Total Tickets Refunded / Absolute Count of Support Tickets.
+        numerator: total_tickets_refunded
+        denominator: absolute_count_of_support_tickets
+
+      - name: wa_tickets
+        type: simple
+        label: WA Tickets
+        description: >
+          sum(case owner_name when 'WA' then 1 else 0 end) — automation
+          rate numerator.
+        agg: sum
+        expr: wa_ticket_flag
+        fill_nulls_with: 0
+
+      - name: automation_rate
+        type: ratio
+        label: Automation Rate
+        description: >
+          sum(case owner_name when 'WA' then 1 else 0 end) /
+          Absolute Count of Support Tickets.
+        numerator: wa_tickets
+        denominator: absolute_count_of_support_tickets
+
+      - name: inr_tickets
+        type: simple
+        label: INR Tickets
+        description: >
+          countd(case Parent Issue Type when 'INR' then ticket_id end).
+        agg: count_distinct
+        expr: inr_ticket_id
+
+      - name: snad_tickets
+        type: simple
+        label: SNAD Tickets
+        description: >
+          countd(case Parent Issue Type when 'Issue with Item' then
+          ticket_id end).
+        agg: count_distinct
+        expr: snad_ticket_id
+
+      - name: csat
+        type: simple
+        label: csat
+        description: Sum of csat scores (Tableau default measure agg).
+        agg: sum
+        expr: csat
+
+      - name: cs_nps
+        type: simple
+        label: cs_nps
+        description: Sum of cs_nps scores (Tableau default measure agg).
+        agg: sum
+        expr: cs_nps
+
+      - name: creation_time
+        type: simple
+        label: creation_time
+        description: Sum of creation_time unix epochs (catalog measure).
+        agg: sum
+        expr: creation_time
+
+      - name: first_reply
+        type: simple
+        label: first_reply
+        description: Sum of first_reply unix epochs (catalog measure).
+        agg: sum
+        expr: first_reply
+
+      - name: most_recent_reply
+        type: simple
+        label: most_recent_reply
+        description: Sum of most_recent_reply unix epochs (catalog measure).
+        agg: sum
+        expr: most_recent_reply
+
+      - name: owner
+        type: simple
+        label: owner
+        description: Sum of owner codes (catalog measure).
+        agg: sum
+        expr: owner
+
+      - name: last_issue_type
+        type: simple
+        label: last_issue_type
+        description: Sum of last_issue_type ids (catalog measure).
+        agg: sum
+        expr: last_issue_type
+
+      - name: is_cs
+        type: simple
+        label: is_cs
+        description: Sum of is_cs flags (catalog measure).
+        agg: sum
+        expr: is_cs
+
+      - name: loyal_flag
+        type: simple
+        label: loyal_flag
+        description: Sum of loyal_flag (catalog measure).
+        agg: sum
+        expr: loyal_flag
+
+      - name: zendesk_ticket_id
+        type: simple
+        label: zendesk_ticket_id
+        description: Sum of zendesk_ticket_id (catalog measure).
+        agg: sum
+        expr: zendesk_ticket_id

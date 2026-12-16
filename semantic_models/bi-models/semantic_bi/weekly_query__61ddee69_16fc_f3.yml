@@ -1,0 +1,535 @@
+version: 2
+
+models:
+  - name: weekly_query__61ddee69_16fc_f3
+    description: >
+      EU Playbook weekly commerce / DAU / funnel / ads / repurchase
+      metrics logical view (Growth DS / EU Playbook / Custom SQL Query).
+      Grain is one row per week_start × country (with region), matching the
+      catalog Custom SQL pre-aggregation across core_data.fct_dau,
+      sweeper.apps, wish.master_users, sweeper.new_users, bi.order_level,
+      bi.network_country_dt, mde.daily_user_attribution, bi.repurchase_30,
+      and bi.repurchase_60.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: EU Playbook
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,aa3a8787-ba08-e809-155b-76b304e1b02f,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/eu_playbook/weekly_query__61ddee69_16fc_f3.json
+          physical_tables:
+            - bi.network_country_dt
+            - bi.order_level
+            - bi.repurchase_30
+            - core_data.dim_region_country
+            - core_data.fct_dau
+            - mde.daily_user_attribution
+            - sweeper.apps
+            - sweeper.new_users
+            - wish.master_users
+          hive_models:
+            - network_country_dt
+            - order_level
+            - repurchase_30
+            - repurchase_60
+            - core_data__dim_region_country
+            - fct_dau
+            - daily_user_attribution
+            - apps
+            - new_users
+            - master_users
+        usage: >
+          Group by metric_time__week (week_start), region, country to match
+          the Custom SQL grain. Apply query-time filters to match Tableau
+          extract windows: date(dt) >= current_date - interval '6' month
+          and region in ('NWE','SEE') on the relevant Hive paths. Distinct-based
+          measures (transactions, orders, unique_buyers, ad_attr_buyer,
+          repurchase_cohort_users) are exact at week × country; summing
+          across weeks or countries is sum-of-slice distincts, not global
+          distinct. Funnel % metrics are AVG of daily rates (view.sql
+          funnel_metrics), not ratios of weekly sums — query at week ×
+          country for parity. DAU is SUM(daily distinct users)/7 (fixed
+          divisor 7, including partial weeks). Rolling Date Filter is a
+          Tableau TODAY()-relative calculated field — apply at query time
+          (e.g. week_start between today-12 months and today-2 months);
+          not materialized as a column.
+        query_time_filters:
+          - "date(dt) >= current_date - interval '6' month"
+          - "region in ('NWE', 'SEE')"
+        query_time_group_by:
+          - week_start
+          - region
+          - country
+          - "Rolling Date Filter (Tableau calc; not materialized)"
+        parity_notes: >
+          Omitted ORDER BY (presentation-only). Renamed week → week_start
+          (MetricFlow reserves week). Commerce / ads / signup-install /
+          repurchase ratios from view.sql (margin, refund_rate, ATV/AOV/AIV,
+          App Signup/Install Rate, GMV ROAS, cost per buyer, repurchase
+          rates) are type:ratio over additive components so MetricFlow can
+          recompute when rolling up at week × country. Funnel rates keep
+          the catalog daily→avg path as type:simple average columns.
+          DAU exposes pre-aggregated SUM(daily_dau)/7 (agg:sum) plus
+          daily_dau_sum helper. dim_region_country collapsed via
+          max(region) per country_code/country_name to avoid multi-snapshot
+          fan-out. App signup/install keeps INNER JOIN of weekly installs
+          to signups (countries/weeks with only one side → null rate via
+          LEFT JOIN to dau spine). Baked population filters: apps.action =
+          'ping'; master_users bot/app_type/is_temporary and new_users
+          client list; ads touch_event list. Catalog MKPL Revenue maps to
+          revenue (bound_formula Revenue). Date field maps to week_start
+          (bound_formula Week). view.sql CASE WHEN repurchase D1-60 rate
+          >= 1 THEN 1 ELSE rate END is not applied on the MetricFlow ratio
+          (ratio can exceed 1 if numerator > denom); apply cap viz-side if
+          needed. Catalog physical_tables omits bi.repurchase_60 but
+          view.sql refs it — model refs repurchase_60 for parity.
+    semantic_model:
+      enabled: true
+      name: weekly_query_61ddee69_16fc_f3
+    agg_time_dimension: week_start
+    primary_entity: eu_playbook_weekly_query_country_week
+
+    columns:
+      - name: week_start
+        description: >
+          Week-truncated calendar date from date_trunc('week', …) across
+          DAU / commerce (transaction_dt) / funnel / ads / attribution /
+          repurchase. True grain is week (not day).
+        granularity: week
+        dimension:
+          type: time
+          label: Date
+          is_partition: true
+
+      - name: region
+        description: >
+          max(region) from core_data.dim_region_country keyed by
+          country_name (Custom SQL country_region subquery).
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: country
+        description: Country display name (fct_dau × dim / order_level).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: dau
+        description: >
+          SUM(daily distinct user_id)/7.0000 at week × country (catalog
+          DAU). Fixed divisor 7 even for partial weeks.
+
+      - name: daily_dau_sum
+        description: >
+          SUM of daily distinct DAU before /7; helper for inspecting the
+          DAU numerator. Not a catalog display field.
+
+      - name: app_installs
+        description: >
+          count(distinct device_id) where action = 'ping', after INNER
+          JOIN to app signups at week × country_code then rolled to
+          country_name.
+
+      - name: app_signups
+        description: >
+          count(distinct user_id) from master_users × new_users (app
+          clients, non-bot, app_type = 0, is_temporary = false), INNER
+          JOINed to installs at week × country.
+
+      - name: gmv
+        description: Sum of order_level.gmv at week × country.
+
+      - name: revenue
+        description: Sum of order_level.mkpl_revenue at week × country.
+
+      - name: quantity
+        description: >
+          Sum of order_level.quantity at week × country (AIV denominator).
+
+      - name: refund_amount
+        description: >
+          Sum of refund_amount where refund_data_mature = 1 at week ×
+          country.
+
+      - name: mature_gmv
+        description: >
+          Sum of gmv where refund_data_mature = 1 (refund_rate
+          denominator).
+
+      - name: transactions
+        description: >
+          COUNT(DISTINCT transaction_id) at week × country
+          (pre-aggregated).
+
+      - name: orders
+        description: >
+          COUNT(DISTINCT m_transaction_id) at week × country
+          (pre-aggregated).
+
+      - name: unique_buyers
+        description: >
+          COUNT(DISTINCT user_id) from order_level at week × country.
+
+      - name: pct_dau_clicked_pdp
+        description: >
+          AVG(daily click_users/mau) from funnel_metrics — catalog
+          "% DAU clicked PDP".
+
+      - name: pct_of_clickers_that_a2c
+        description: >
+          AVG(daily a2c_users/click_users) — bound_formula "% of Clickers
+          that added items to cart (A2C)".
+
+      - name: pct_of_a2c_users_that_purchased
+        description: >
+          AVG(daily unique_buyers/a2c_users) where unique_buyers is from
+          order_level.transaction_dt — bound_formula "% of A2C users that
+          completed the purchase".
+
+      - name: conversion_rate
+        description: >
+          AVG(daily COALESCE(unique_buyers/mau, 0)) from funnel_metrics.
+
+      - name: ads_spend
+        description: Sum of network_country_dt.spend at week × country.
+
+      - name: ad_attr_gmv
+        description: >
+          Sum of network_country_dt.gmv (ad-attributed GMV) at week ×
+          country.
+
+      - name: ad_attr_buyer
+        description: >
+          SUM(is_buyer) after weekly MIN_BY attribution and ads
+          touch_event filter at week × country.
+
+      - name: repurchase_1_30_sum
+        description: >
+          SUM(repurchase_1_30) from bi.repurchase_30 at week × country
+          (after LEFT JOIN to order_level buyer country). Numerator for
+          Re-purchase Rate D1-30.
+
+      - name: repurchase_cohort_users
+        description: >
+          COUNT(DISTINCT user_id) from repurchase_30 at week × country.
+          Denominator for Re-purchase Rate D1-30.
+
+      - name: repurchase_1_60_sum
+        description: >
+          SUM(repurchase_1_60) from bi.repurchase_60 at week × country
+          (after LEFT JOIN to order_level buyer country). Numerator for
+          Re-purchase Rate D1-60.
+
+      - name: repurchase_cohort_users_60
+        description: >
+          COUNT(DISTINCT user_id) from repurchase_60 at week × country.
+          Denominator for Re-purchase Rate D1-60.
+
+    metrics:
+      # --- additive / count components ---
+      - name: dau
+        type: simple
+        label: DAU
+        description: >
+          Pre-aggregated SUM(daily distinct users)/7 at week × country
+          (Tableau SUM([DAU])).
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: daily_dau_sum
+        type: simple
+        label: Daily DAU Sum
+        description: >
+          Sum of daily distinct DAU before /7. Helper; not a catalog
+          display field.
+        agg: sum
+        expr: daily_dau_sum
+        fill_nulls_with: 0
+
+      - name: app_installs
+        type: simple
+        label: App Installs
+        description: >
+          Distinct ping device_ids INNER JOINed to signups at week ×
+          country. App Signup/Install Rate denominator.
+        agg: sum
+        expr: app_installs
+        fill_nulls_with: 0
+
+      - name: app_signups
+        type: simple
+        label: App Signups
+        description: >
+          Distinct app signups INNER JOINed to installs at week ×
+          country. App Signup/Install Rate numerator.
+        agg: sum
+        expr: app_signups
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of GMV at week × country extract grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: mkpl_revenue
+        type: simple
+        label: "MKPL Revenue "
+        description: >
+          Sum of marketplace revenue (mkpl_revenue); bound_formula
+          Revenue. Catalog field name has a trailing space.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: Quantity
+        description: >
+          Sum of units (order_level.quantity); AIV denominator. Not a
+          catalog display field.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: Refund Amount
+        description: >
+          Mature refund dollars (refund_data_mature = 1); refund_rate
+          numerator. Not a catalog display field.
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: mature_gmv
+        type: simple
+        label: Mature GMV
+        description: >
+          GMV on refund-mature rows; refund_rate denominator. Not a
+          catalog display field.
+        agg: sum
+        expr: mature_gmv
+        fill_nulls_with: 0
+
+      - name: transactions
+        type: simple
+        label: Transactions
+        description: >
+          Pre-aggregated COUNT(DISTINCT transaction_id). Exact at week ×
+          country; sum-of-slice when rolling up.
+        agg: sum
+        expr: transactions
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: >
+          Pre-aggregated COUNT(DISTINCT m_transaction_id). Exact at week ×
+          country; sum-of-slice when rolling up.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: unique_buyers
+        type: simple
+        label: Unique Buyers
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id) from order_level. Exact
+          at week × country; sum-of-slice when rolling up.
+        agg: sum
+        expr: unique_buyers
+        fill_nulls_with: 0
+
+      - name: ads_spend
+        type: simple
+        label: Ads Spend
+        description: Sum of paid-network spend at week × country.
+        agg: sum
+        expr: ads_spend
+        fill_nulls_with: 0
+
+      - name: ad_attr_gmv
+        type: simple
+        label: Ad Attr. GMV
+        description: Sum of ad-attributed GMV from network_country_dt.
+        agg: sum
+        expr: ad_attr_gmv
+        fill_nulls_with: 0
+
+      - name: ad_attr_buyer
+        type: simple
+        label: Ad Attr. Buyer
+        description: >
+          Sum of is_buyer after weekly MIN_BY attribution and ads
+          touch_event filter.
+        agg: sum
+        expr: ad_attr_buyer
+        fill_nulls_with: 0
+
+      - name: repurchase_1_30_sum
+        type: simple
+        label: Repurchase 1-30 Sum
+        description: >
+          SUM(repurchase_1_30) flags; Re-purchase Rate D1-30 numerator.
+          Not a catalog display field.
+        agg: sum
+        expr: repurchase_1_30_sum
+        fill_nulls_with: 0
+
+      - name: repurchase_cohort_users
+        type: simple
+        label: Repurchase Cohort Users
+        description: >
+          COUNT(DISTINCT user_id) in repurchase_30; Re-purchase Rate
+          D1-30 denominator. Not a catalog display field.
+        agg: sum
+        expr: repurchase_cohort_users
+        fill_nulls_with: 0
+
+      - name: repurchase_1_60_sum
+        type: simple
+        label: Repurchase 1-60 Sum
+        description: >
+          SUM(repurchase_1_60) flags; Re-purchase Rate D1-60 numerator.
+          Not a catalog display field.
+        agg: sum
+        expr: repurchase_1_60_sum
+        fill_nulls_with: 0
+
+      - name: repurchase_cohort_users_60
+        type: simple
+        label: Repurchase Cohort Users D1-60
+        description: >
+          COUNT(DISTINCT user_id) in repurchase_60; Re-purchase Rate
+          D1-60 denominator. Not a catalog display field.
+        agg: sum
+        expr: repurchase_cohort_users_60
+        fill_nulls_with: 0
+
+      # --- funnel rates: avg of daily rates (view.sql funnel_metrics) ---
+      - name: pct_dau_clicked_pdp
+        type: simple
+        label: "% DAU clicked PDP"
+        description: >
+          AVG(daily click_users/mau). Exact at week × country; unweighted
+          average when rolling up countries.
+        agg: average
+        expr: pct_dau_clicked_pdp
+
+      - name: pct_of_clickers_that_a2c
+        type: simple
+        label: "% of Clickers that A2C"
+        description: >
+          AVG(daily a2c_users/click_users) — bound_formula "% of Clickers
+          that added items to cart (A2C)".
+        agg: average
+        expr: pct_of_clickers_that_a2c
+
+      - name: pct_of_a2c_users_that_purchased
+        type: simple
+        label: "% of A2C users that purchased"
+        description: >
+          AVG(daily unique_buyers/a2c_users) with buyers on
+          transaction_dt — bound_formula "% of A2C users that completed
+          the purchase".
+        agg: average
+        expr: pct_of_a2c_users_that_purchased
+
+      - name: conversion_rate
+        type: simple
+        label: Conversion Rate
+        description: >
+          AVG(daily COALESCE(unique_buyers/mau, 0)) from funnel_metrics.
+        agg: average
+        expr: conversion_rate
+
+      # --- ratio metrics matching catalog measures ---
+      - name: app_signup_install_rate
+        type: ratio
+        label: App Signup/Install Rate
+        description: >
+          SUM(app_signups) / SUM(app_installs) after INNER JOIN of weekly
+          install and signup aggregates.
+        numerator: app_signups
+        denominator: app_installs
+
+      - name: margin
+        type: ratio
+        label: Margin
+        description: SUM(mkpl_revenue) / SUM(gmv) — matches view.sql margin.
+        numerator: mkpl_revenue
+        denominator: gmv
+
+      - name: refund_rate
+        type: ratio
+        label: Refund Rate
+        description: >
+          SUM(mature refund_amount) / SUM(mature gmv) — matches view.sql
+          refund_rate.
+        numerator: refund_amount
+        denominator: mature_gmv
+
+      - name: atv
+        type: ratio
+        label: ATV
+        description: SUM(gmv) / SUM(transactions) — average transaction value.
+        numerator: gmv
+        denominator: transactions
+
+      - name: aov
+        type: ratio
+        label: AOV
+        description: SUM(gmv) / SUM(orders) — average order value.
+        numerator: gmv
+        denominator: orders
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: SUM(gmv) / SUM(quantity) — average item value.
+        numerator: gmv
+        denominator: quantity
+
+      - name: gmv_roas
+        type: ratio
+        label: GMV ROAS
+        description: >
+          SUM(ad_attr_gmv) / SUM(ads_spend). View.sql COALESCE to 0 when
+          spend is null/zero is viz-side; ratio yields null on zero denom.
+        numerator: ad_attr_gmv
+        denominator: ads_spend
+
+      - name: cost_per_ad_attr_buyer
+        type: ratio
+        label: Cost Per Ad Attr. Buyer
+        description: SUM(ads_spend) / SUM(ad_attr_buyer).
+        numerator: ads_spend
+        denominator: ad_attr_buyer
+
+      - name: repurchase_rate
+        type: ratio
+        label: "Re-purchase Rate: D1-30"
+        description: >
+          SUM(repurchase_1_30) / COUNT(DISTINCT user_id) at week × country
+          (bound_formula Re-purchase Rate). Exact at week × country;
+          sum-of-slice when rolling up.
+        numerator: repurchase_1_30_sum
+        denominator: repurchase_cohort_users
+
+      - name: repurchase_rate_d1_60
+        type: ratio
+        label: Re-purchase Rate D1-60
+        description: >
+          SUM(repurchase_1_60) / COUNT(DISTINCT user_id) at week × country.
+          View.sql caps the rate at 1 (CASE WHEN >= 1 THEN 1); MetricFlow
+          ratio does not apply that cap — use viz-side LEAST(rate, 1) if
+          needed.
+        numerator: repurchase_1_60_sum
+        denominator: repurchase_cohort_users_60

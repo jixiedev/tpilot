@@ -50,7 +50,7 @@ Related docs: [tahoepilot/agent/README.md](../tahoepilot/agent/README.md) (catal
 | `config/rag.toml` | `tahoepilot/rag/config.py` (`RagConfig`) | Qdrant, embedding and rerank settings |
 | `config/mcp.json` | `tahoepilot/tools/mcp/client.py` | MCP server definitions |
 | `config/server.toml` | `tahoepilot/settings/server_config.py` (`ServerConfig`) | AG-UI backend host/port/path/stream options; Next.js host/port/backend URL |
-| `config/metrics/*.csv`, `*.json` | `tahoepilot/tools/data/metrics.py` | Metric catalog: roots, members, model → metric assignments (paths in `semantic.toml`) |
+| `config/metrics/*.csv`, `*.json` | `tahoepilot/tools/data/metrics.py` | Metric catalog: roots, members, model → metric assignments, for the Hive and the Tableau models (paths in `semantic.toml`; see `config/metrics/README.md`) |
 | `.env` (repo root) | `tahoepilot/settings/paths.py`; `"env"` in `langgraph.json` | Non-secret: `TAHOEPILOT_CONFIG_DIR`, `TAHOEPILOT_SECRETS_FILE`, `HF_*` library flags |
 | `secrets.env` (`$TAHOEPILOT_SECRETS_FILE`) | `tahoepilot/settings/paths.py` | API keys, passwords, tokens; template `secrets.env.example` |
 
@@ -305,10 +305,29 @@ Top-level keys, parsed by `get_semantic_config()` and resolved by
 
 | Key | Default |
 | --- | --- |
-| `models_dir` | `semantic_models` (`<db>/<model>.{yml,sql}`; mount the git-sync volume here) |
+| `models_dir` | `semantic_models` (`<group>/<db>/<model>.{yml,sql}`: `hive_models/<db>/` for the Hive models, `bi-models/semantic_bi/` for the Tableau models; mount the git-sync volume here) |
 | `metric_root` | `config/metrics/final_root.csv` |
 | `metric_member` | `config/metrics/root_member.csv` |
 | `metric_assign` | `config/metrics/root_member_assign.json` |
+| `metric_catalogs` | `{}` (unset in the shipped file). Optional named catalogs for comparisons: name -> folders, each with `final_root.csv`, `root_member.csv` and `root_member_assign.json`, merged in order (a later root or member row replaces an earlier one with the same id; model entries are added) |
+| `metric_catalog` | `""` (the first of `metric_catalogs`). The catalog agents use when `metric_catalogs` is set |
+
+The shipped catalog is one ontology for the Hive and the Tableau models (each model in
+`root_member_assign.json` has `kind: hive|tableau`), imported from docorder's
+`model_assign` output by `scripts/import_semantic_layer.py`, which also copies the
+models into `semantic_models/`; see `config/metrics/README.md`. Without
+`metric_catalogs` it is the single catalog `default`, made of the three files.
+
+A run can use another catalog: the run-context key `metric_catalog` (an eval batch's
+`run.run_context`, or `--run-context metric_catalog=<name>`) makes
+`AgentCatalog.create` give the agent catalog tools pinned to that catalog
+(`metric_catalog_tools` in `tahoepilot/tools/data/metrics.py`).
+
+A model without `meta.hive_table` (the Tableau models in
+`semantic_models/bi-models/semantic_bi/`) is read as the table `<db>.<model>`, `<db>` being
+the folder that holds its yml; its card also lists `source_tables`, the Hive tables
+its SQL reads (`meta.tableau.physical_tables`). `semantic_bi` is not a schema on Trino,
+so SQL for a Tableau model is written on those Hive tables.
 
 The metric catalog caches what it loads per process, so a change needs a
 restart.

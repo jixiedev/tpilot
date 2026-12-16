@@ -1,0 +1,295 @@
+version: 2
+
+models:
+  - name: nps_tahoe__abb88e89_840e_44
+    description: >
+      NPS Custom SQL for Tableau Ops Analytics / XPR Deep Dive.
+      Logical view over sweeper.wish_experience_survey (latest submit per
+      transaction). Grain is one row per (transaction_id, survey_date, areas,
+      answers, nps_score) after latest-submit dedup.
+    config:
+      meta:
+        tableau:
+          project: Ops Analytics
+          workbook: XPR Deep Dive
+          view: NPS
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ad009917-840b-cabe-ab07-1f335e0db888,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/ops_analytics/xpr_deep_dive/nps_tahoe__abb88e89_840e_44.json
+          physical_tables:
+            - sweeper.wish_experience_survey
+          hive_models:
+            - wish_experience_survey
+        grain: >
+          One row per (transaction_id, survey_date, areas, answers, nps_score)
+          after latest-submit dedup (INNER JOIN last_update on time =
+          max(time) per transaction_id). promote / neutral / detract are 0/1
+          flags at that grain.
+        usage: >
+          Group by metric_time__day (survey_date) plus areas, nps_breakout,
+          nps_score, nps_error_flag, null_answers_flag, cal_year,
+          survey_month_name as needed. Prefer promoters / passives /
+          detractors / total_responses / nps (count_distinct-based) for NPS
+          math. Apply extract windows at query time (see query_time_filters).
+        query_time_filters:
+          - "wish_experience_survey.time >= to_unixtime(date_add('day', -180, current_date)) (Tableau extract window; not baked into the view)"
+        query_time_group_by:
+          - "Current Week Flag Survey / Sunday of Current Week Survey / Saturday of Current Week Survey — DATETRUNC week TODAY()-7 Sunday; apply at query time"
+          - "Current Week Flag / date filter for Survey — DATEDIFF week vs TODAY()-8; apply at query time"
+          - "Last 180 days Flag Survey — DATE(survey_date) > TODAY()-180; apply at query time"
+          - "Flex Date Survey / Date Survey — Tableau parameter Dynamic Date Survey; use MetricFlow metric_time grain"
+        query_time_params:
+          - name: Flex Date Survey
+            tableau: "DATE(DATETRUNC([Dynamic Date Survey], DATE([Date])))"
+            note: Parameter-driven date trunc; use metric_time grain at query time.
+        parity_notes:
+          - >
+            Omitted survey 180-day unix lookback as query-time extract window.
+          - >
+            Preserved action='submit', survey_name != 'post_checkout_survey'
+            (last_update CTE and outer WHERE), and nps_score IS NOT NULL.
+            Outer survey_name filter is not in Custom SQL WHERE but matches
+            last_update population (same as sibling Wish Metrics NPS model).
+          - >
+            Renamed view alias "Date" → survey_date (SQL reserved-word
+            hygiene); label keeps Tableau "Date" / Survey Date.
+          - >
+            answers uses json_extract_scalar(try_cast(answers as json), '$.3')
+            (varchar) vs Custom SQL json_extract (JSON); same path key.
+          - >
+            promote/neutral/detract use try_cast(nps_score as integer) vs
+            CAST AS INT; null-safe equivalent.
+          - >
+            Many workbook calculated fields (Calendar EDD, Cart Price Tier,
+            Country Name/Region, Destination/Origin Country/Region, Delivery
+            Program, GMV, Tracking Flag, Paid/Shipping Price Tier, Merchant
+            Count, Products Per Order, On Time Flag, Managed Programs, Wish
+            Express, Refunded Amount, Transaction Date / Current Week Flag
+            Transaction, Avg Delivered Days, Days over EDD, Late Delivery
+            Tier, etc.) reference columns not in this Custom SQL output
+            (Released_to_merchant_Date, shipping_country, gmv, tracking_id,
+            delivery_program, paid_price, total, transaction_Date,
+            delivered_Date, country_code, …) — likely blended from other
+            datasources in the workbook; not materializable here.
+          - >
+            Transaction Count (FIXED LOD) omitted as a MetricFlow simple
+            metric; total_responses uses count_distinct(transaction_id).
+          - >
+            Tableau Promoters/Detractors/Passives divide promote|detract|
+            neutral by FIXED Transaction Count; MetricFlow uses
+            count_distinct(transaction_id) with nps_breakout filters.
+          - >
+            NPS Detractors Rate is a ratio metric
+            (detractors / total_responses).
+    semantic_model:
+      enabled: true
+      name: nps_tahoe_abb88e89_840e_44
+    agg_time_dimension: survey_date
+
+    columns:
+      - name: nps_tahoe_row_id
+        description: >
+          Surrogate primary key —
+          transaction_id|survey_date|areas|answers|nps_score.
+          Uniqueness at the view GROUP BY grain.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: nps_tahoe_row
+          description: >
+            One latest NPS submit row (grouped by areas / answers / score)
+            for this XPR Deep Dive NPS extract.
+
+      - name: transaction_id
+        description: Surveyed commerce transaction id from wish_experience_survey.
+        entity:
+          type: foreign
+          name: surveyed_transaction
+
+      - name: survey_date
+        description: >
+          Survey submit calendar date —
+          cast(from_unixtime(time) as date). Default metric time (view
+          alias "Date").
+        granularity: day
+        dimension:
+          type: time
+          label: Date
+
+      - name: answers
+        description: >
+          json_extract_scalar(answers, '$.3') from the latest survey submit.
+        dimension:
+          type: categorical
+          label: answers
+
+      - name: areas
+        description: >
+          Response Area bucket derived from raw answers LIKE patterns
+          (Product quality, Product price, Shipping or Delivery, …).
+        dimension:
+          type: categorical
+          label: Response Area
+
+      - name: nps_score
+        description: Raw NPS recommend score (varchar) from the survey submit.
+        dimension:
+          type: categorical
+          label: nps_score
+
+      - name: cal_year
+        description: Calendar year of survey_date (Tableau Cal Year).
+        dimension:
+          type: categorical
+          label: Cal Year
+
+      - name: nps_breakout
+        description: >
+          Promoter (score > 8) / Detractor (score < 7) / Passive.
+        dimension:
+          type: categorical
+          label: NPS Breakout
+
+      - name: null_answers_flag
+        description: Null vs Answer on the extracted answers field.
+        dimension:
+          type: categorical
+          label: Null Answers Flag
+
+      - name: nps_error_flag
+        description: >
+          Error week for survey dates 2022-01-30..2022-02-05, else
+          Non Error Week.
+        dimension:
+          type: categorical
+          label: NPS Error Flag
+
+      - name: survey_month_name
+        description: Month name of survey_date (Tableau Month).
+        dimension:
+          type: categorical
+          label: Month
+
+      - name: survey_date_str
+        description: Survey date as varchar (Tableau Survey Date).
+        dimension:
+          type: categorical
+          label: Survey Date
+
+      - name: promote
+        description: >
+          Pre-aggregated promoter flag (0/1) at NPS grain from view.sql.
+
+      - name: neutral
+        description: >
+          Pre-aggregated passive flag (0/1) at NPS grain from view.sql.
+
+      - name: detract
+        description: >
+          Pre-aggregated detractor flag (0/1) at NPS grain from view.sql.
+
+    metrics:
+      - name: promote
+        type: simple
+        label: promote
+        description: Sum of view.sql promote flag at the queried grain.
+        agg: sum
+        expr: promote
+        fill_nulls_with: 0
+
+      - name: neutral
+        type: simple
+        label: neutral
+        description: Sum of view.sql neutral flag at the queried grain.
+        agg: sum
+        expr: neutral
+        fill_nulls_with: 0
+
+      - name: detract
+        type: simple
+        label: detract
+        description: Sum of view.sql detract flag at the queried grain.
+        agg: sum
+        expr: detract
+        fill_nulls_with: 0
+
+      - name: promoters
+        type: simple
+        label: Promoters
+        description: >
+          Distinct surveyed transactions with nps_score >= 9. Stand-in for
+          Tableau Promoters (promote / Transaction Count).
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_tahoe_row__nps_breakout') }} = 'Promoter'
+
+      - name: passives
+        type: simple
+        label: Passives
+        description: >
+          Distinct surveyed transactions with nps_score in 7–8. Stand-in for
+          Tableau Passives (neutral / Transaction Count).
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_tahoe_row__nps_breakout') }} = 'Passive'
+
+      - name: detractors
+        type: simple
+        label: Detractors
+        description: >
+          Distinct surveyed transactions with nps_score <= 6. Stand-in for
+          Tableau Detractors (detract / Transaction Count).
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_tahoe_row__nps_breakout') }} = 'Detractor'
+
+      - name: total_responses
+        type: simple
+        label: Total Responses
+        description: >
+          Distinct surveyed transactions with a non-null nps_score
+          (Promoters + Detractors + Passives denominator).
+        agg: count_distinct
+        expr: transaction_id
+
+      - name: nps
+        type: derived
+        label: NPS
+        description: >
+          Classic NPS index —
+          ((promoters / total_responses) - (detractors / total_responses)) * 100.
+        expr: (promoters - detractors) * 100.0 / nullif(total_responses, 0)
+        input_metrics:
+          - name: promoters
+          - name: detractors
+          - name: total_responses
+
+      - name: nps_detractor_variance
+        type: derived
+        label: NPS Detractor Variance
+        description: >
+          promoters - detractors (Tableau NPS Detractor Variance).
+        expr: promoters - detractors
+        input_metrics:
+          - name: promoters
+          - name: detractors
+
+      - name: nps_detractors_rate
+        type: ratio
+        label: NPS Detractors Rate
+        description: >
+          detractors / total_responses (Tableau NPS Detractors Rate).
+        numerator:
+          name: detractors
+        denominator:
+          name: total_responses
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: Row count at the queried grain (Tableau Number of Records = 1).
+        agg: sum
+        expr: "1"

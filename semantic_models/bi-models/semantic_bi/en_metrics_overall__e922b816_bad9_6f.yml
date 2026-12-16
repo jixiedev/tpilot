@@ -1,0 +1,459 @@
+version: 2
+
+models:
+  - name: en_metrics_overall__e922b816_bad9_6f
+    description: >
+      Campaign Main Dash overall metrics logical view (Tableau Custom SQL
+      Query). Grain is one row per sent_date × attribution_date × device_type ×
+      type × message_category × message_type × message_name × region × country ×
+      user_lifecycle_stage × dt from campaigns_pt.campaign_main_dashboard.
+      Catalog view.sql drops message_name and re-sums measures; MetricFlow
+      reproduces that rollup by omitting message_name from group-by. Dual
+      attribution horizons (1=24h, 2=48h) live on attribution_window — filter
+      before summing to avoid mixing windows.
+    config:
+      meta:
+        tableau:
+          project: Campaigns
+          workbook: Campaign Main Dash
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,8f17890d-5440-007d-cb0e-029ad537630d,PROD)
+          catalog: semantic_layer/prompts/src/tableau/campaigns/campaign_main_dash/en_metrics_overall__e922b816_bad9_6f.json
+          physical_tables:
+            - campaigns_pt.campaign_main_dashboard
+          hive_models:
+            - campaign_main_dashboard
+        usage: >
+          Filter metric_time / dt first for partition pruning. Filter or
+          group by attribution_window (1=24h KPIs incl. uninstalls /
+          unsubscribes; 2=48h attributed commerce). Example group-by to match
+          Custom SQL grain: attribution_date, country, device_type, dt,
+          message_category, message_type, region, sent_date, type,
+          user_lifecycle_stage (omit message_name). Also available: client,
+          last_saturday, attribution_window. Pre-aggregated users / buyers /
+          transactions / orders — summing across message_name (or other keys)
+          is sum-of-slice distincts, not global distinct.
+        parity_notes: >
+          Kept message_name (Hive grain) finer than view.sql GROUP BY so
+          MetricFlow can roll up. Catalog bound_formulas IF (sent_date) = 1|2
+          are treated as Attribution Window = 1|2 per Tableau formula
+          DATEDIFF(sent_date, attribution_date). Open Rate / CTR include *100
+          (percentage display) matching Tableau formulas. Last Saturday uses
+          Sunday week-start (Tableau Last Saturday label); Trino
+          date_trunc('week') is Monday-start and is not used alone.
+          uninstalls / unsubscribes remain NULL on 48h rows upstream.
+    semantic_model:
+      enabled: true
+      name: en_metrics_overall_e922b816_bad9_6f
+    agg_time_dimension: dt
+
+    columns:
+      - name: campaign_main_dashboard_id
+        description: >
+          Surrogate primary key from campaign_main_dashboard (sent_date|
+          attribution_date|device_type|type|message_category|message_type|
+          message_name|region|country|user_lifecycle_stage|dt).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: en_metrics_overall_row
+          description: >
+            One campaign dimension × attribution-horizon slice for the
+            Campaign Main Dash overall metrics extract.
+
+      - name: attribution_date
+        description: >
+          Attribution maturity label date (sent_date + 1 for 24h, + 2 for
+          48h). Equals dt on normal loads.
+        granularity: day
+        dimension:
+          type: time
+          label: Attribution Date
+
+      - name: country
+        description: ISO 3166-1 alpha-2 country code (plus Unknown).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: device_type
+        description: >
+          Device / client label from upstream sends (iosapp, androidapp,
+          web, mobileweb, Unknown, etc.).
+        dimension:
+          type: categorical
+          label: Device Type
+
+      - name: dt
+        description: >
+          Hive load / lake partition date (UTC). Default metric time; equals
+          attribution_date for both slices.
+        granularity: day
+        dimension:
+          type: time
+          label: Dt
+          is_partition: true
+
+      - name: message_category
+        description: Campaign category from upstream campaign_category.
+        dimension:
+          type: categorical
+          label: Message Category
+
+      - name: message_type
+        description: Message subtype / technical type.
+        dimension:
+          type: categorical
+          label: Message Type
+
+      - name: message_name
+        description: >
+          Campaign name. Present for finer grain; catalog view.sql drops
+          this column and rolls measures into the remaining dimensions.
+        dimension:
+          type: categorical
+          label: Message Name
+
+      - name: region
+        description: Mega-region (APAC, EMEA, LATAM, USCAN).
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: sent_date
+        description: >
+          Calendar send day. Per partition dt=D: D-1 (24h) or D-2 (48h).
+        granularity: day
+        dimension:
+          type: time
+          label: Sent Date
+
+      - name: type
+        description: Channel code — email or notification (push).
+        dimension:
+          type: categorical
+          label: Type
+
+      - name: user_lifecycle_stage
+        description: User lifecycle at send — New, Retained, Resurrected, Inactive.
+        dimension:
+          type: categorical
+          label: User Lifecycle Stage
+
+      - name: attribution_window
+        description: >
+          Calendar days between sent_date and attribution_date (Tableau
+          Attribution Window). 1 = 24h metrics; 2 = 48h metrics.
+        dimension:
+          type: categorical
+          label: Attribution Window
+
+      - name: client
+        description: >
+          Device rollup: iosapp (iosapp/ipadapp), androidapp, unknown,
+          other.
+        dimension:
+          type: categorical
+          label: Client
+
+      - name: last_saturday
+        description: >
+          Saturday before the Sunday-start week containing sent_date
+          (Tableau Last Saturday / DATETRUNC week - 1 day).
+        granularity: day
+        dimension:
+          type: time
+          label: Last Saturday
+
+      - name: users
+        description: >
+          Pre-aggregated distinct users at slice grain. Sum across keys is
+          sum-of-slice distincts, not globally distinct.
+
+      - name: sents
+        description: Send count at slice grain (upstream COUNT(*)).
+
+      - name: opens
+        description: Open events within the row attribution horizon.
+
+      - name: clicks
+        description: Click flags within the row attribution horizon.
+
+      - name: a2c
+        description: Add-to-cart flags within the row attribution horizon.
+
+      - name: buyers
+        description: Pre-aggregated distinct buyers at slice grain.
+
+      - name: transactions
+        description: Pre-aggregated distinct attributed transaction_ids.
+
+      - name: orders
+        description: Pre-aggregated distinct attributed order_ids.
+
+      - name: attributed_gmv
+        description: Attributed variation GMV (LTD excluded upstream).
+
+      - name: attributed_revenue
+        description: Attributed variation raw revenue.
+
+      - name: uninstalls
+        description: >
+          Push uninstalls on 24h rows only; NULL on 48h / email rows.
+
+      - name: unsubscribes
+        description: >
+          Email unsubscribes on 24h rows only; NULL on 48h / push rows.
+
+    metrics:
+      # --- Unfiltered / raw measures (bound_formula = column) ---
+      - name: a2c
+        type: simple
+        label: A2C
+        description: Sum of add-to-cart flags at the queried grain.
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: attributed_gmv
+        type: simple
+        label: Attributed GMV
+        description: Sum of attributed variation GMV at the queried grain.
+        agg: sum
+        expr: attributed_gmv
+        fill_nulls_with: 0
+
+      - name: attributed_revenue
+        type: simple
+        label: Attributed Revenue
+        description: Sum of attributed variation raw revenue at the queried grain.
+        agg: sum
+        expr: attributed_revenue
+        fill_nulls_with: 0
+
+      - name: buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of pre-aggregated distinct-buyer counts. Not globally distinct
+          when rolled up across rows.
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: opens
+        type: simple
+        label: Opens
+        description: Sum of open events at the queried grain.
+        agg: sum
+        expr: opens
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: Sum of pre-aggregated distinct order counts.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: raw_clicks
+        type: simple
+        label: Raw Clicks
+        description: Sum of click flags (all attribution windows).
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: raw_sents
+        type: simple
+        label: Raw Sents
+        description: Sum of send counts (all attribution windows).
+        agg: sum
+        expr: sents
+        fill_nulls_with: 0
+
+      - name: transactions
+        type: simple
+        label: Transactions
+        description: Sum of pre-aggregated distinct transaction counts.
+        agg: sum
+        expr: transactions
+        fill_nulls_with: 0
+
+      - name: uninstalls
+        type: simple
+        label: Uninstalls
+        description: >
+          Sum of push uninstalls (populated on 24h rows; NULL on 48h means
+          not computed).
+        agg: sum
+        expr: uninstalls
+
+      - name: unsubscribes
+        type: simple
+        label: Unsubscribes
+        description: >
+          Sum of email unsubscribes (populated on 24h rows; NULL on 48h
+          means not computed).
+        agg: sum
+        expr: unsubscribes
+
+      - name: users
+        type: simple
+        label: Users
+        description: >
+          Sum of pre-aggregated distinct-user counts. Not globally distinct
+          when rolled up across rows.
+        agg: sum
+        expr: users
+        fill_nulls_with: 0
+
+      # --- Attribution window = 1 (24h) filtered measures ---
+      - name: clicks
+        type: simple
+        label: Clicks
+        description: >
+          Tableau Clicks: sum of clicks where attribution_window = 1
+          (else 0).
+        agg: sum
+        expr: "case when attribution_window = 1 then clicks else 0 end"
+        fill_nulls_with: 0
+
+      - name: sents
+        type: simple
+        label: Sents
+        description: >
+          Tableau Sents: sum of sents where attribution_window = 1 (else 0).
+        agg: sum
+        expr: "case when attribution_window = 1 then sents else 0 end"
+        fill_nulls_with: 0
+
+      - name: unique_users
+        type: simple
+        label: Unique Users
+        description: >
+          Sum of users where attribution_window = 1 (24h slice).
+        agg: sum
+        expr: "case when attribution_window = 1 then users else 0 end"
+        fill_nulls_with: 0
+
+      - name: attr_uninstalls
+        type: simple
+        label: Attr. Uninstalls
+        description: >
+          Sum of uninstalls where attribution_window = 1.
+        agg: sum
+        expr: "case when attribution_window = 1 then uninstalls else 0 end"
+        fill_nulls_with: 0
+
+      - name: attr_unsubscribes
+        type: simple
+        label: Attr. Unsubscribes
+        description: >
+          Sum of unsubscribes where attribution_window = 1.
+        agg: sum
+        expr: "case when attribution_window = 1 then unsubscribes else 0 end"
+        fill_nulls_with: 0
+
+      - name: a2c_attribution_window_1
+        type: simple
+        label: A2C (attribution window = 1)
+        description: >
+          Supporting metric for Attr. A2C Rate — sum(a2c) where
+          attribution_window = 1.
+        agg: sum
+        expr: "case when attribution_window = 1 then a2c else 0 end"
+        fill_nulls_with: 0
+
+      - name: opens_attribution_window_1
+        type: simple
+        label: Opens (attribution window = 1)
+        description: >
+          Supporting metric for Open Rate — sum(opens) where
+          attribution_window = 1.
+        agg: sum
+        expr: "case when attribution_window = 1 then opens else 0 end"
+        fill_nulls_with: 0
+
+      # --- Attribution window = 2 (48h) filtered measures ---
+      - name: attr_buyers
+        type: simple
+        label: Attr. Buyers
+        description: >
+          Sum of buyers where attribution_window = 2 (48h).
+        agg: sum
+        expr: "case when attribution_window = 2 then buyers else 0 end"
+        fill_nulls_with: 0
+
+      - name: attr_gmv
+        type: simple
+        label: Attr. GMV
+        description: >
+          Sum of attributed_gmv where attribution_window = 2 (48h).
+        agg: sum
+        expr: "case when attribution_window = 2 then attributed_gmv else 0 end"
+        fill_nulls_with: 0
+
+      # --- Ratios / derived (Tableau calculated measures) ---
+      - name: attr_a2c_rate
+        type: ratio
+        label: Attr. A2C Rate
+        description: >
+          sum(a2c | AW=1) / sum(users | AW=1).
+        numerator: a2c_attribution_window_1
+        denominator: unique_users
+
+      - name: attr_gmv_per_uninstall
+        type: ratio
+        label: Attr. GMV per Uninstall
+        description: >
+          sum(attributed_gmv | AW=2) / sum(uninstalls | AW=1).
+        numerator: attr_gmv
+        denominator: attr_uninstalls
+
+      - name: attr_gmv_per_unsubscribe
+        type: ratio
+        label: Attr. GMV per Unsubscribe
+        description: >
+          sum(attributed_gmv | AW=2) / sum(unsubscribes | AW=1).
+        numerator: attr_gmv
+        denominator: attr_unsubscribes
+
+      - name: sents_per_user
+        type: ratio
+        label: Sents per User
+        description: sum(sents) / sum(users) across all attribution windows.
+        numerator: raw_sents
+        denominator: users
+
+      - name: unsubscribes_per_user
+        type: ratio
+        label: Unsubscribes per User
+        description: >
+          sum(unsubscribes | AW=1) / sum(users | AW=1).
+        numerator: attr_unsubscribes
+        denominator: unique_users
+
+      - name: open_rate
+        type: derived
+        label: Open Rate
+        description: >
+          Tableau Open Rate as percentage:
+          sum(opens | AW=1) * 100 / sum(sents | AW=1).
+        expr: opens_attribution_window_1 * 100.0 / nullif(sents, 0)
+        input_metrics:
+          - name: opens_attribution_window_1
+          - name: sents
+
+      - name: ctr
+        type: derived
+        label: CTR
+        description: >
+          Tableau CTR: sum(clicks | AW=1) / (sum(sents | AW=1) / 100)
+          ≡ clicks * 100 / sents at AW=1.
+        expr: clicks * 100.0 / nullif(sents, 0)
+        input_metrics:
+          - name: clicks
+          - name: sents

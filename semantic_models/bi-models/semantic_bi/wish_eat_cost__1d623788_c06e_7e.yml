@@ -1,0 +1,384 @@
+version: 2
+
+models:
+  - name: wish_eat_cost__1d623788_c06e_7e
+    description: >
+      Wish Eat Cost weekly extract for Tableau Merchant Risk / Merchant Risk /
+      Custom SQL Query. Logical view over risk_datamart.buyer_risk_okr_raw
+      (paid txns with txn/refund date >= 2022-01-01) left-joined to
+      analytics.dim_refund_reasons. Grain matches catalog view.sql: one row
+      per week-truncated txn_time × reason × refund_reason_category ×
+      refund_reason_category_group × cs_reason × wish_eat_cost_type ×
+      funding_type_translated × payment_type_translated × shipping_country
+      bucket × client, with SUM of gross_gmv / wish_eat_cost /
+      refund_to_og_amount / refund_to_wc_amount.
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Merchant Risk
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,9663d6ec-dfde-2b45-cd67-6725b2d420c1,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/merchant_risk/wish_eat_cost__1d623788_c06e_7e.json
+          physical_tables:
+            - analytics.dim_refund_reasons
+            - risk_datamart.buyer_risk_okr_raw
+          hive_models:
+            - analytics__dim_refund_reasons
+            - buyer_risk_okr_raw
+        grain: >
+          One row per (week-start txn_time, reason, refund_reason_category,
+          refund_reason_category_group, cs_reason, wish_eat_cost_type,
+          funding_type_translated, payment_type_translated, shipping_country
+          bucket, client). Inner grain is transaction_id with MAX/SUM of
+          refund splits; outer collapses refund_time away and week-truncates
+          txn_time.
+        usage: >
+          Group by metric_time__week (txn_time) plus reason,
+          refund_reason_category_group, wish_eat_cost_type, shipping_country,
+          client_type / client, funding_type_translated,
+          payment_type_translated, if_fraud, and/or derived if_before_this_week
+          / if_latest_week. Measures gross_gmv and wish_eat_cost are
+          pre-aggregated at this week grain — SUM across a subset of those
+          dimensions matches Tableau SUM on the extract. Ratio metrics
+          wish_eat_cost_pct and merchant_eat_cost_pct encode the catalog
+          fraud / merchant-eat filters.
+        query_time_group_by:
+          - txn_time
+          - reason
+          - refund_reason_category
+          - refund_reason_category_group
+          - cs_reason
+          - wish_eat_cost_type
+          - funding_type_translated
+          - payment_type_translated
+          - shipping_country
+          - client
+          - client_type
+          - dummy_highlight
+          - txn_plus_6week
+          - if_fraud
+          - if_before_this_week
+          - if_latest_week
+        query_time_measures:
+          - Calculation1: >
+              Prior-week refund_time window ratio; refund_time is not in the
+              final view.sql SELECT (commented out) and the group label
+              'Fraud' does not match SQL buckets ('Fraud-wish eat cost' /
+              'Fraud-merchant eat cost'). Not materialized — apply at viz
+              time if refund_time is restored.
+          - gross gmv ln: >
+              ln(SUM(gross_gmv)) is non-additive; compute at viz time on the
+              queried Gross Gmv.
+          - max metric / max metric (copy): >
+              Tableau WINDOW_MAX table calcs — not MetricFlow metrics;
+              compute at viz time.
+          - wish eat cost % (copy) / (copy 2): >
+              Same as wish_eat_cost_pct with if_before_this_week /
+              if_latest_week and txn_time >= 2022-01-01 filters; apply those
+              dimensions as query-time filters on wish_eat_cost_pct.
+        parity_notes:
+          - >
+            Preserved view.sql population filters: payment_received_time IS
+            NOT NULL; date(from_unixtime(transaction_time)) >= 2022-01-01;
+            date(from_unixtime(refunded_time)) >= 2022-01-01.
+          - >
+            Preserved LEFT JOIN analytics.dim_refund_reasons on
+            refund_reason_category; reason = category || ' ' || titled_name;
+            cs_reason from the dim (Hive wrapper buyer_risk_okr_raw does not
+            expose cs_reason).
+          - >
+            Preserved nested grain: per-transaction_id MAX/SUM then outer
+            SUM(total+cash) / SUM(wish_eat_cost) before week rollup.
+          - >
+            Preserved final date_trunc('week', date(txn_time)) as txn_time;
+            refund_time week trunc remains commented out of the extract.
+          - >
+            Preserved shipping_country IN (AU,CA,FR,DE,GB,IT,NL,NO,US,SE,CH,
+            BR,ES,JP,MX) else 'others'; payment_type / funding_type CASE
+            labels match view.sql (including 'Dlocal Pix', 'Afterpay',
+            'ADYEN_MOLPAY').
+          - >
+            refund_reason_category_group CASE preserves WHEN order (code 24
+            and -1 hit Fraud-merchant eat cost before later branches).
+          - >
+            Upstream buyer_risk_okr_raw is a ~150-day rolling Hive table; rows
+            older than retention will be absent even though the SQL lower
+            bound is 2022-01-01.
+          - >
+            Trino date_trunc('week') starts Monday; Tableau DATETRUNC('week')
+            may differ by locale/week-start.
+          - >
+            Catalog roles for client and refund_reason_category are measure
+            but both are GROUP BY keys in view.sql — declared as dimensions.
+          - >
+            Calculation1 / WINDOW_MAX / ln(Gross Gmv) / TODAY()-relative copy
+            ratios left as query-time / viz-side (see query_time_measures).
+    semantic_model:
+      enabled: true
+      name: wish_eat_cost_1d623788_c06e_7e
+    agg_time_dimension: txn_time
+
+    columns:
+      - name: wish_eat_cost_row_id
+        description: >
+          Surrogate primary key — week|reason|category|group|cs_reason|
+          wish_eat_cost_type|funding|payment|country|client. One extract row
+          at the catalog Custom SQL grain.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: wish_eat_cost_row
+          description: >
+            One Wish Eat Cost weekly extract row at the view.sql GROUP BY
+            grain.
+
+      - name: txn_time
+        description: >
+          Week-truncated transaction calendar date —
+          date_trunc('week', date(from_unixtime(transaction_time))). Catalog
+          dimension Txn Time; default metric time at week grain.
+        granularity: week
+        dimension:
+          type: time
+          label: Txn Time
+
+      - name: reason
+        description: >
+          refund_reason_category || ' ' || titled_name from dim_refund_reasons.
+          Catalog dimension reason.
+        dimension:
+          type: categorical
+          label: reason
+
+      - name: refund_reason_category
+        description: >
+          Integer refund reason category code (MAX per transaction in the
+          inner aggregate). Catalog field refund_reason_category.
+        dimension:
+          type: categorical
+          label: refund_reason_category
+
+      - name: refund_reason_category_group
+        description: >
+          High-level refund bucket from the view.sql CASE (Fraud-wish eat
+          cost, Fraud-merchant eat cost, Wish Local, Merchant, Misc Wish
+          Related, Other).
+        dimension:
+          type: categorical
+          label: Refund Reason Category Group
+
+      - name: cs_reason
+        description: >
+          CS / ticket-report text from analytics.dim_refund_reasons.
+        dimension:
+          type: categorical
+          label: cs_reason
+
+      - name: wish_eat_cost_type
+        description: >
+          Wish-eat-cost attribution label from is_wish_eat_cost
+          (Wish Eats Whole Cost / Wish Eats Partial Cost / Not WEC or New
+          WEC Type).
+        dimension:
+          type: categorical
+          label: Wish Eat Cost Type
+
+      - name: funding_type_translated
+        description: >
+          Card funding type label from view.sql funding_type CASE.
+        dimension:
+          type: categorical
+          label: funding_type_translated
+
+      - name: payment_type_translated
+        description: >
+          PSP payment type label from view.sql payment_type CASE.
+        dimension:
+          type: categorical
+          label: payment_type_translated
+
+      - name: shipping_country
+        description: >
+          Shipping country ISO code, bucketed to focus list or 'others'
+          (catalog Country).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: client
+        description: >
+          Client platform code (integer). Catalog field client; used by
+          Cient Type CASE.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: client_type
+        description: >
+          Client platform label (IOS_APP, ANDROID_APP, …, others). Catalog
+          dimension Cient Type (typo preserved in label).
+        dimension:
+          type: categorical
+          label: Cient Type
+
+      - name: dummy_highlight
+        description: Constant 'Dummy' from catalog Dummy Highlight.
+        dimension:
+          type: categorical
+          label: Dummy Highlight
+
+      - name: txn_plus_6week
+        description: >
+          date_add('week', 6, txn_time). Catalog dimension Txn+6week; week-
+          aligned like txn_time.
+        granularity: week
+        dimension:
+          type: time
+          label: Txn+6week
+
+      - name: if_fraud
+        description: >
+          'y' when reason is one of the four fraud titled reasons and
+          wish_eat_cost_type = 'Wish Eats Whole Cost', else 'n'.
+        dimension:
+          type: categorical
+          label: if fraud
+
+      - name: gross_gmv
+        description: >
+          Pre-aggregated SUM(total + cash) at the extract grain after the
+          nested transaction rollup.
+
+      - name: wish_eat_cost
+        description: >
+          Pre-aggregated SUM(refund_amount) at the extract grain (view.sql
+          wish_eat_cost; not filtered to WEC-only — use wish_eat_cost_type /
+          if_fraud / ratio metrics for WEC slices).
+
+      - name: refund_to_og_amount
+        description: >
+          Pre-aggregated SUM(refund_to_og_amount) at the extract grain.
+
+      - name: refund_to_wc_amount
+        description: >
+          Pre-aggregated SUM(refund_to_wc_amount) at the extract grain.
+
+    derived_semantics:
+      dimensions:
+        - name: if_before_this_week
+          type: categorical
+          label: if before this week
+          description: >
+            'y' when week-trunc(Txn+6week) is strictly before the current
+            week start (catalog formula on Txn+6week; bound_formula that
+            compared bare txn_time was not followed).
+          expr: >
+            case when date_add('week', 6, txn_time)
+              < date_trunc('week', current_date)
+            then 'y' else 'n' end
+
+        - name: if_latest_week
+          type: categorical
+          label: if latest week
+          description: >
+            'y' when Txn+6week equals date_add('day', 1,
+            date_add('week', -1, date_trunc('week', current_date))) —
+            catalog formula on Txn+6week.
+          expr: >
+            case when date_add('week', 6, txn_time)
+              = date_add(
+                  'day', 1,
+                  date_add('week', -1, date_trunc('week', current_date))
+                )
+            then 'y' else 'n' end
+
+    metrics:
+      - name: gross_gmv
+        type: simple
+        label: Gross Gmv
+        description: >
+          Sum of pre-aggregated gross_gmv at the view grain. Matches
+          view.sql sum(gross_gmv) and catalog Gross Gmv.
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: wish_eat_cost
+        type: simple
+        label: Wish Eat Cost
+        description: >
+          Sum of pre-aggregated wish_eat_cost (refund_amount) at the view
+          grain. Matches view.sql sum(wish_eat_cost).
+        agg: sum
+        expr: wish_eat_cost
+        fill_nulls_with: 0
+
+      - name: refund_to_og_amount
+        type: simple
+        label: refund_to_og_amount
+        description: >
+          Sum of pre-aggregated refund_to_og_amount at the view grain.
+        agg: sum
+        expr: refund_to_og_amount
+        fill_nulls_with: 0
+
+      - name: refund_to_wc_amount
+        type: simple
+        label: refund_to_wc_amount
+        description: >
+          Sum of pre-aggregated refund_to_wc_amount at the view grain.
+        agg: sum
+        expr: refund_to_wc_amount
+        fill_nulls_with: 0
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at this model grain (Tableau Number of Records = 1).
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: wish_eat_cost_fraud_whole
+        type: simple
+        label: Wish Eat Cost (fraud whole)
+        description: >
+          Sum of wish_eat_cost where reason is one of the four fraud titled
+          reasons and wish_eat_cost_type = 'Wish Eats Whole Cost'. Numerator
+          for wish_eat_cost_pct.
+        agg: sum
+        expr: wish_eat_cost
+        fill_nulls_with: 0
+        filter: "{{ Dimension('wish_eat_cost_row__if_fraud') }} = 'y'"
+
+      - name: wish_eat_cost_merchant_eat
+        type: simple
+        label: Wish Eat Cost (merchant eat)
+        description: >
+          Sum of wish_eat_cost where refund_reason_category_group =
+          'Fraud-merchant eat cost'. Numerator for merchant_eat_cost_pct.
+        agg: sum
+        expr: wish_eat_cost
+        fill_nulls_with: 0
+        filter: "{{ Dimension('wish_eat_cost_row__refund_reason_category_group') }} = 'Fraud-merchant eat cost'"
+
+      - name: wish_eat_cost_pct
+        type: ratio
+        label: wish eat cost %
+        description: >
+          SUM(wish_eat_cost | fraud reasons + Wish Eats Whole Cost) /
+          SUM(gross_gmv). Catalog wish eat cost %.
+        numerator: wish_eat_cost_fraud_whole
+        denominator: gross_gmv
+
+      - name: merchant_eat_cost_pct
+        type: ratio
+        label: "merchant eat cost % "
+        description: >
+          SUM(wish_eat_cost | Fraud-merchant eat cost) / SUM(gross_gmv).
+          Catalog merchant eat cost % .
+        numerator: wish_eat_cost_merchant_eat
+        denominator: gross_gmv

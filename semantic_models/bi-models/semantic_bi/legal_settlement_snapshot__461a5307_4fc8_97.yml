@@ -1,0 +1,269 @@
+version: 2
+
+models:
+  - name: legal_settlement_snapshot__461a5307_4fc8_97
+    description: >
+      Legal Settlement and Legal Settlement Reserved fines for Merchant
+      Payable / Legal Settlement / custom_sql_query from the month-end
+      snapshot. One row per fine_id from
+      analytics.master_fine_creation_month_end_snapshot where fine_type in
+      ('Legal Settlement Reserved', 'Legal Settlement'), with bracket-cleaned
+      tro_number, USD and local amounts, is_wish_owned merchant flag, and
+      event times truncated to YYYY-MM. Primary metric time is
+      creation_month_start (America/Los_Angeles month from creation_time_pst).
+    config:
+      meta:
+        tableau:
+          project: Merchant Payable
+          workbook: Legal Settlement
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,1f2f82fe-0d30-d2b2-ebda-81a3a7ac90d2,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_payable/legal_settlement/legal_settlement_snapshot__461a5307_4fc8_97.json
+          physical_tables:
+            - analytics.master_fine_creation_month_end_snapshot
+          hive_models:
+            - master_fine_creation_month_end_snapshot
+        timezone: America/Los_Angeles
+        grain: >
+          One row per fine_id (Legal Settlement / Legal Settlement Reserved)
+          in the month-end snapshot. Catalog view.sql GROUP BY on all
+          projected columns is distinct after tro_number bracket cleanup;
+          fine_id is the natural key. Event times are YYYY-MM strings
+          (SUBSTR 1,7).
+        usage: >
+          Group by metric_time__month (creation_month_start) and/or fine_id,
+          merchant_id, tro_number, currency, is_wish_owned, phab_ticket.
+          Use collection_time / reversal_time (YYYY-MM categorical) as
+          filters for collection and reversal timing. USD amounts are
+          local_*/conversion_rate; local amounts are unconverted
+          (same as view.sql; null/zero rate may yield null or div-by-zero
+          depending on engine).
+        query_time_group_by:
+          - creation_month_start
+          - creation_time
+          - collection_time
+          - reversal_time
+          - fine_id
+          - merchant_id
+          - tro_number
+          - currency
+          - is_wish_owned
+          - phab_ticket
+        parity_notes:
+          - "Kept fine_type IN ('Legal Settlement Reserved', 'Legal Settlement') as view-definition filter."
+          - "tro_number bracket strip ([ then ]) matches base1/base2 CASE/REPLACE."
+          - "USD amounts = local_*/conversion_rate as in view.sql (no null-safe guard; Hive wrapper uses CASE)."
+          - "Local amounts exposed as reversal_before_local, reversal_after_local, creation_amount_local, collection_amount_local."
+          - "creation_time / collection_time / reversal_time truncated to YYYY-MM via SUBSTR(..., 1, 7) per view.sql."
+          - "Added creation_month_start (cast(concat(substr(creation_time,1,7),'-01') as date)) for MetricFlow agg_time_dimension at month grain; not in view.sql."
+          - "current_balance_usd Tableau measure → sum(collection_amount_usd)."
+          - "current_balance_local Tableau measure → sum(collection_amount_local)."
+          - "Number of Records = 1 → number_of_records (sum 1)."
+          - "No joins; single ref('master_fine_creation_month_end_snapshot')."
+          - "Source is month-end snapshot (single current frozen copy), not live master_fine_creation."
+    semantic_model:
+      enabled: true
+      name: legal_settlement_snapshot_461a5307_4fc8_97
+    agg_time_dimension: creation_month_start
+
+    columns:
+      - name: fine_id
+        description: >
+          Unique merchant fine identifier. Natural primary key for Legal
+          Settlement / Reserved rows in this month-end snapshot view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: fine
+          description: >
+            One Legal Settlement or Legal Settlement Reserved fine row in
+            the month-end snapshot.
+
+      - name: merchant_id
+        description: Merchant account charged for the legal settlement.
+        entity:
+          type: foreign
+          name: merchant
+
+      - name: creation_month_start
+        description: >
+          First calendar day of the fine creation month in America/Los_Angeles,
+          derived from SUBSTR(creation_time_pst, 1, 7). MetricFlow default
+          metric time at month grain; not selected in view.sql.
+        granularity: month
+        dimension:
+          type: time
+          label: creation_month_start
+
+      - name: creation_time
+        description: >
+          Fine creation month as YYYY-MM (view.sql SUBSTR(creation_time_pst, 1, 7)).
+        dimension:
+          type: categorical
+          label: creation_time
+
+      - name: collection_time
+        description: >
+          Merchant payment / collection month as YYYY-MM (view.sql
+          SUBSTR(merchant_payment_time_pst, 1, 7)). NULL when unpaid.
+        dimension:
+          type: categorical
+          label: collection_time
+
+      - name: reversal_time
+        description: >
+          Reversal month as YYYY-MM (view.sql SUBSTR(reversal_time_pst, 1, 7)).
+          NULL when never reversed.
+        dimension:
+          type: categorical
+          label: reversal_time
+
+      - name: currency
+        description: ISO 4217 local currency code (view.sql currency from local_currency).
+        dimension:
+          type: categorical
+          label: currency
+
+      - name: is_wish_owned
+        description: >
+          TRUE when merchant_id is in the hard-coded Wish-owned merchant
+          list from view.sql; else FALSE.
+        dimension:
+          type: categorical
+          label: is_wish_owned
+
+      - name: tro_number
+        description: >
+          TRO / legal case reference with leading '[' and trailing ']'
+          stripped (view.sql base1/base2 cleanup).
+        dimension:
+          type: categorical
+          label: tro_number
+
+      - name: phab_ticket
+        description: Phabricator ticket associated with the fine or reversal.
+        dimension:
+          type: categorical
+          label: phab_ticket
+
+      - name: creation_amount_usd
+        description: >
+          USD initial creation amount (local_initial_amount / conversion_rate).
+
+      - name: collection_amount_usd
+        description: >
+          USD current outstanding / collection balance
+          (local_amount / conversion_rate). Tableau measure
+          current_balance_usd binds here.
+
+      - name: reversal_before_usd
+        description: >
+          USD reversal before payment (local_reversal_before / conversion_rate).
+
+      - name: reversal_after_usd
+        description: >
+          USD reversal after payment (local_reversal_after / conversion_rate).
+
+      - name: creation_amount_local
+        description: >
+          Local-currency initial creation amount (local_initial_amount).
+
+      - name: collection_amount_local
+        description: >
+          Local-currency current outstanding / collection balance
+          (local_amount). Tableau measure current_balance_local binds here.
+
+      - name: reversal_before_local
+        description: >
+          Local-currency reversal before payment (local_reversal_before).
+
+      - name: reversal_after_local
+        description: >
+          Local-currency reversal after payment (local_reversal_after).
+
+    metrics:
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at the queried grain (Tableau Number of Records = 1).
+        agg: sum
+        expr: "1"
+        fill_nulls_with: 0
+
+      - name: creation_amount_local
+        type: simple
+        label: creation_amount_local
+        description: >
+          Sum of creation_amount_local (local_initial_amount) for Legal
+          Settlement / Reserved fines in the month-end snapshot.
+        agg: sum
+        expr: creation_amount_local
+        fill_nulls_with: 0
+
+      - name: creation_amount_usd
+        type: simple
+        label: creation_amount_usd
+        description: >
+          Sum of creation_amount_usd (local_initial_amount / conversion_rate)
+          for Legal Settlement / Reserved fines in the month-end snapshot.
+        agg: sum
+        expr: creation_amount_usd
+        fill_nulls_with: 0
+
+      - name: current_balance_local
+        type: simple
+        label: current_balance_local
+        description: >
+          Sum of collection_amount_local (local_amount). Tableau field
+          current_balance_local binds to collection_amount_local.
+        agg: sum
+        expr: collection_amount_local
+        fill_nulls_with: 0
+
+      - name: current_balance_usd
+        type: simple
+        label: current_balance_usd
+        description: >
+          Sum of collection_amount_usd (local_amount / conversion_rate).
+          Tableau field current_balance_usd binds to collection_amount_usd.
+        agg: sum
+        expr: collection_amount_usd
+        fill_nulls_with: 0
+
+      - name: reversal_after_local
+        type: simple
+        label: reversal_after_local
+        description: >
+          Sum of reversal_after_local (local_reversal_after).
+        agg: sum
+        expr: reversal_after_local
+        fill_nulls_with: 0
+
+      - name: reversal_after_usd
+        type: simple
+        label: reversal_after_usd
+        description: >
+          Sum of reversal_after_usd (local_reversal_after / conversion_rate).
+        agg: sum
+        expr: reversal_after_usd
+        fill_nulls_with: 0
+
+      - name: reversal_before_local
+        type: simple
+        label: reversal_before_local
+        description: >
+          Sum of reversal_before_local (local_reversal_before).
+        agg: sum
+        expr: reversal_before_local
+        fill_nulls_with: 0
+
+      - name: reversal_before_usd
+        type: simple
+        label: reversal_before_usd
+        description: >
+          Sum of reversal_before_usd (local_reversal_before / conversion_rate).
+        agg: sum
+        expr: reversal_before_usd
+        fill_nulls_with: 0

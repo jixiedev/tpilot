@@ -1,0 +1,158 @@
+version: 2
+
+models:
+  - name: frs_bucket_size__a836b10d_ba69_53
+    description: >
+      Flat Rate Shipping bucket-size GMV datasource for Tableau Pricing /
+      Flat Rate Shipping % / Custom SQL Query. One row per filtered US
+      commerce transaction (non-LTD, non-gifting, approved, positive gmv/
+      quantity) with item_subtotal bucket and FRS eligible+qualified flag
+      from a LEFT JOIN. Catalog view.sql rolls to
+      (transaction_date, order_flat_rate_eligible, bucket_size); MetricFlow
+      reproduces that via group-by + sum/average/count_distinct.
+    config:
+      meta:
+        tableau:
+          project: Pricing
+          workbook: Flat Rate Shipping %
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b6cbad26-fa3e-344f-8398-6d016571f386,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/pricing/flat_rate_shipping/frs_bucket_size__a836b10d_ba69_53.json
+          physical_tables:
+            - sweeper.free_and_flat_rate_shipping
+            - wish.fact_trans_detail
+          hive_models:
+            - free_and_flat_rate_shipping
+            - fact_trans_detail
+        timezone: America/Los_Angeles
+        grain: >
+          One row per filtered commerce transaction after FRS LEFT JOIN.
+          Catalog view.sql is one row per (transaction_date,
+          order_flat_rate_eligible, bucket_size); MetricFlow rollup by those
+          dimensions reproduces that grain.
+        usage: >
+          Group by metric_time__day (transaction_date) plus
+          order_flat_rate_eligible and bucket_size to match the Tableau
+          extract. Apply transaction_date >= date '2023-01-25' (and optional
+          freshness upper bound) as query-time filters. Non-FRS rows have
+          null order_flat_rate_eligible (LEFT JOIN).
+        query_time_filters:
+          - "transaction_date >= date '2023-01-25' (Tableau extract window; not baked into the view)"
+          - "date(dt) >= date '2023-01-25' on free_and_flat_rate_shipping when pruning the FRS scan (eligibility DISTINCT is stable without it)"
+          - "optional: transaction_date <= current_date - interval '2' day (commented freshness bound in view.sql)"
+        parity_notes:
+          - "Omitted view.sql final GROUP BY; finer transaction grain for MetricFlow sum/average/count_distinct."
+          - "Omitted transaction_date >= 2023-01-25 and frs.dt >= 2023-01-25 from SQL (extract windows → query-time)."
+          - "transaction_date = cast(from_unixtime(transaction_time, 'America/Los_Angeles') as date); day grain."
+          - "gmv at txn grain = sum(line gmv) - max(discount_amount); gmv_raw = sum(line gmv)."
+          - "bucket_size from txn-level item_subtotal = sum(item_price) with half-open bands <10, [10,20), [20,30), [30,40), >=40."
+          - "FRS flag: DISTINCT c_transaction_id where eligible=1 and qualified=1; LEFT JOIN so unmatched stay null (not 'ineligible')."
+          - "Business filters kept: order_approved_time not null, order_state not in (0,4,10), shipping_country US, LTD null/'false', is_gifting='false', gmv>0, quantity>0."
+    semantic_model:
+      enabled: true
+      name: frs_bucket_size_a836b10d_ba69_53
+    agg_time_dimension: transaction_date
+
+    columns:
+      - name: transaction_id
+        description: >
+          Commerce transaction id (c_transaction_id) after line-item
+          aggregation in gmv_all.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: frs_bucket_txn
+          description: >
+            One filtered commerce transaction in the FRS bucket-size view.
+
+      - name: transaction_date
+        description: >
+          Pacific calendar date of transaction_time
+          (cast(from_unixtime(transaction_time, 'America/Los_Angeles') as date)).
+          Default metric time; day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: transaction_date
+
+      - name: order_flat_rate_eligible
+        description: >
+          'FRS eligible & qualified' when the transaction appears in
+          sweeper.free_and_flat_rate_shipping with eligible=1 and
+          qualified=1; null otherwise (LEFT JOIN).
+        dimension:
+          type: categorical
+          label: order_flat_rate_eligible
+
+      - name: bucket_size
+        description: >
+          Item-subtotal band: <10, [10,20), [20,30), [30,40), or >=40
+          from sum(item_price) at transaction grain.
+        dimension:
+          type: categorical
+          label: bucket_size
+
+      - name: gmv_raw
+        description: >
+          Transaction-level sum of line gmv (before discount subtraction).
+
+      - name: gmv
+        description: >
+          Transaction-level sum(line gmv) - max(discount_amount).
+
+      - name: item_subtotal
+        description: >
+          Transaction-level sum(item_price); also the bucket_size input.
+
+      - name: item_subtotal_net_credits
+        description: >
+          Transaction-level sum(paid_price).
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: GMV
+        description: >
+          Sum of transaction-level gmv (sum line gmv minus max discount).
+          Matches view.sql SUM(a.gmv) as GMV at the queried grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: gmv_raw
+        type: simple
+        label: GMV_Raw
+        description: >
+          Sum of transaction-level gmv_raw. Matches view.sql
+          SUM(a.gmv_raw) as GMV_Raw.
+        agg: sum
+        expr: gmv_raw
+        fill_nulls_with: 0
+
+      - name: avg_item_subtotal
+        type: simple
+        label: avg_item_subtotal
+        description: >
+          Average transaction-level item_subtotal. Matches view.sql
+          AVG(a.item_subtotal) when grouped to extract dimensions.
+        agg: average
+        expr: item_subtotal
+
+      - name: avg_item_subtotal_net_credits
+        type: simple
+        label: avg_item_subtotal_net_credits
+        description: >
+          Average transaction-level item_subtotal_net_credits. Matches
+          view.sql AVG(a.item_subtotal_net_credits).
+        agg: average
+        expr: item_subtotal_net_credits
+
+      - name: num_transactions
+        type: simple
+        label: num_transactions
+        description: >
+          Distinct transaction_id count. Matches view.sql
+          COUNT(DISTINCT a.transaction_id) as num_transactions.
+        agg: count_distinct
+        expr: transaction_id

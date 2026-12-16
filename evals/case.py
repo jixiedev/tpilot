@@ -10,6 +10,7 @@ example ``knowledge/not_in_catalog.json``). A batch file is::
       "run": {                                    # optional run options
         "stub_specialists": true,                 # lead: record delegations, run no specialist
         "gate_reply": "dryrun",                   # answer every human gate with this reply
+        "run_context": {"metric_catalog": "hive"}, # every agent's run_context (CLI --run-context wins)
         "variants": {"rag": {"retrieval": "rag"}} # one agent per variant (run_context overrides)
       },
       "defaults": {"total_rounds": 4},            # merged under every case
@@ -44,6 +45,9 @@ class BatchRun:
     gate_reply: str | None = None
     #: ``variant name -> run_context overrides``; ``{"": {}}`` means a single plain run.
     variants: dict[str, dict[str, Any]] = field(default_factory=lambda: {"": {}})
+    #: run_context of every agent the batch builds, under the CLI's ``--run-context``
+    #: and the variants' overrides (e.g. ``{"metric_catalog": "hive"}``).
+    run_context: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -126,7 +130,18 @@ def _parse_run(raw: Any, *, label: str) -> BatchRun:
     gate_reply = raw.get("gate_reply")
     if gate_reply is not None and not isinstance(gate_reply, str):
         raise ValueError(f"{label}: 'run.gate_reply' must be a string")
-    return BatchRun(stub_specialists=bool(raw.get("stub_specialists")), variants=parsed, gate_reply=gate_reply)
+    run_context = raw.get("run_context") or {}
+    if not isinstance(run_context, dict):
+        raise ValueError(f"{label}: 'run.run_context' must be an object")
+    unknown = sorted(set(raw) - {"stub_specialists", "gate_reply", "variants", "run_context"})
+    if unknown:
+        raise ValueError(f"{label}: unknown 'run' key(s) {unknown}")
+    return BatchRun(
+        stub_specialists=bool(raw.get("stub_specialists")),
+        variants=parsed,
+        gate_reply=gate_reply,
+        run_context=dict(run_context),
+    )
 
 
 def load_batch(agent: str, batch: str, *, cases_dir: Path | None = None) -> list[EvalCase]:

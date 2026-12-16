@@ -1,0 +1,390 @@
+version: 2
+
+models:
+  - name: sweeper__d23080ab_7e3e_53
+    description: >
+      Tableau Custom SQL datasource for WBR / Funnel Metrics By Dimension.
+      Logical view over mde.daily_attribution with a focus-country CASE
+      (US/FR/GB/IT/AU/CA/DE/BR/JP/CH/NL/ES else ROW) and paid_acquisition
+      (Engage_Ads / Install_Ads → Paid, else Unpaid). Pre-aggregated at
+      attribution grain × day; MetricFlow SUM of measure columns matches
+      Tableau SUM([measure]) rollups. Funnel rates are sum/sum ratios.
+    config:
+      meta:
+        tableau:
+          project: WBR
+          workbook: Funnel Metrics By Dimension
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,12c09caf-c73d-118d-dcbb-550a98e3e16c,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/wbr/funnel_metrics_by_dimension/sweeper__d23080ab_7e3e_53.json
+          physical_tables:
+            - mde.daily_attribution
+          hive_models:
+            - daily_attribution
+        timezone: America/Los_Angeles
+        grain: >
+          One row per lifecycle × client × country_code × mega_region ×
+          region × subregion × locale × touch_event × channel ×
+          campaign_id × user_type × dt (same as daily_attribution).
+          country and paid_acquisition are row-level derived dimensions.
+        usage: >
+          Filter metric_time / dt (or week_start) first. Apply the Tableau
+          extract window as query-time filters (see query_time_filters).
+          Example group-by: week_start, paid_acquisition, touch_event,
+          client, region, country, lifecycle, channel. Parameter-driven
+          Dimension switch and LOOKUP / period-% table calcs are
+          query-time only. Summing pre-aggregated measure columns matches
+          Tableau; ratio metrics are sum/sum at the queried grain.
+        query_time_filters:
+          - "date(dt) > date_trunc('week', date_add('day', -100, current_date)) (Tableau extract lookback; omitted from view SQL)"
+          - "date(dt) < date_trunc('week', current_date) (Tableau extract current incomplete week; omitted from view SQL)"
+        query_time_group_by:
+          - week_start
+          - dt
+          - paid_acquisition
+          - touch_event
+          - client
+          - region
+          - country
+          - country_code
+          - lifecycle
+          - channel
+          - locale
+          - mega_region
+          - subregion
+        query_time_parameters:
+          - >
+            Dimension — Tableau UI parameter switch:
+            Paid → paid_acquisition; Attribution → touch_event;
+            Client → client; Region → region; Country → country;
+            None → empty. Not materialized; choose the matching group-by
+            dimension at query time.
+        query_time_calculations:
+          - >
+            (Approved) Checkout Rate Lag / % — Tableau LOOKUP of
+            approved_checkout_rate by 1 period; period-over-period %
+            change. Not expressible as a static MetricFlow metric.
+          - >
+            A2C Rate Lag / % — Tableau LOOKUP of a2c_rate (bound_formula
+            for % is malformed in catalog; formula uses LOOKUP).
+            Compute client-side or via adjacent-period queries.
+          - >
+            Click Rate Lag / % — Tableau LOOKUP of click_rate
+            (bound_formula for % is malformed in catalog; formula uses
+            LOOKUP). Compute client-side or via adjacent-period queries.
+          - >
+            Conversion Rate Lag / % — Tableau LOOKUP of conversion_rate
+            by 1 period; period-over-period % change.
+        parity_notes:
+          - >
+            Omitted extract window date(dt) > week_trunc(current_date-100d)
+            and date(dt) < week_trunc(current_date) as query-time filters.
+          - >
+            country CASE matches view.sql focus allowlist else 'ROW'.
+          - >
+            paid_acquisition implements catalog Paid Acquisition
+            (Engage_Ads / Install_Ads → Paid else Unpaid).
+          - >
+            week renamed to week_start (cast date_trunc('week', dt) as
+            date); MetricFlow reserves week. Label remains week;
+            granularity week. Trino/Presto date_trunc('week') starts Monday,
+            matching DATETRUNC('week', dt, 'Monday').
+          - >
+            Dimension parameter left as query_time_parameters (not a
+            materialized column).
+          - >
+            LOOKUP Lag / % table calcs left as query_time_calculations.
+          - >
+            Pre-aggregated grain preserved via ref(daily_attribution);
+            MetricFlow SUM of num_* / gmv / revenue / buyers matches
+            Tableau SUM([measure]) (sum-of-slice-distincts, not global
+            distinct across rolled-up dimensions).
+          - >
+            dt is MDE attribution calendar day (America/Los_Angeles), day
+            grain; default agg_time_dimension.
+    semantic_model:
+      enabled: true
+      name: sweeper_d23080ab_7e3e_53
+    agg_time_dimension: dt
+
+    columns:
+      - name: attribution_grain_id
+        description: >
+          Surrogate primary key from daily_attribution
+          (lifecycle|client|country_code|…|user_type|dt).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: attribution_grain
+          description: >
+            One attributed marketing rollup row at the daily_attribution
+            grain for this Funnel Metrics sweeper.
+
+      - name: dt
+        description: >
+          Attribution calendar day from mde.daily_attribution
+          (America/Los_Angeles). Day grain; default metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: week_start
+        description: >
+          Monday week start from date_trunc('week', dt). Tableau field
+          week / DATETRUNC('week', dt, 'Monday'). True grain is week.
+        granularity: week
+        dimension:
+          type: time
+          label: week
+
+      - name: lifecycle
+        description: User or buyer lifecycle bucket.
+        dimension:
+          type: categorical
+          label: lifecycle
+
+      - name: client
+        description: Client / platform string.
+        dimension:
+          type: categorical
+          label: Client
+
+      - name: country_code
+        description: ISO-style country / geo code from daily_attribution.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: country
+        description: >
+          Focus country_code when in
+          (US, FR, GB, IT, AU, CA, DE, BR, JP, CH, NL, ES), else 'ROW'.
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: mega_region
+        description: Coarsest Wish reporting geography.
+        dimension:
+          type: categorical
+          label: mega_region
+
+      - name: region
+        description: Marketing region code.
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: subregion
+        description: Finest geography label.
+        dimension:
+          type: categorical
+          label: subregion
+
+      - name: locale
+        description: Language / locale code.
+        dimension:
+          type: categorical
+          label: locale
+
+      - name: touch_event
+        description: Attributed marketing touch type (last-touch).
+        dimension:
+          type: categorical
+          label: Attribution
+
+      - name: paid_acquisition
+        description: >
+          Paid when touch_event is Engage_Ads or Install_Ads, else Unpaid.
+        dimension:
+          type: categorical
+          label: Paid Acquisition
+
+      - name: channel
+        description: Sub-channel / network within touch_event.
+        dimension:
+          type: categorical
+          label: channel
+
+      - name: campaign_id
+        description: Attributed campaign identifier.
+        dimension:
+          type: categorical
+          label: campaign_id
+
+      - name: user_type
+        description: DAU registration type (Guest / Registered / unknown).
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: num_dau
+        description: Pre-aggregated attributed DAU at the grain.
+      - name: num_users_w_impressions
+        description: Pre-aggregated users with impressions.
+      - name: num_users_w_clicks
+        description: Pre-aggregated users with clicks.
+      - name: num_users_w_wishlists
+        description: Pre-aggregated users with wishlists.
+      - name: num_users_w_a2c_actions
+        description: Pre-aggregated users with add-to-cart.
+      - name: num_users_w_cart_impressions
+        description: Pre-aggregated users with cart impressions.
+      - name: num_users_w_search_impressions
+        description: Pre-aggregated users with search impressions.
+      - name: num_buyers
+        description: Pre-aggregated attributed buyers (non-LTD).
+      - name: gmv
+        description: Pre-aggregated attributed GMV (non-LTD).
+      - name: revenue
+        description: Pre-aggregated attributed revenue (non-LTD).
+      - name: num_txn
+        description: Pre-aggregated attributed transaction count.
+      - name: num_order
+        description: Pre-aggregated attributed order count.
+
+    metrics:
+      - name: num_dau
+        type: simple
+        label: num_dau
+        description: >
+          Sum of pre-aggregated attributed DAU at the queried grain.
+        agg: sum
+        expr: num_dau
+        fill_nulls_with: 0
+
+      - name: num_users_w_impressions
+        type: simple
+        label: num_users_w_impressions
+        description: >
+          Sum of pre-aggregated users with impressions.
+        agg: sum
+        expr: num_users_w_impressions
+        fill_nulls_with: 0
+
+      - name: num_users_w_clicks
+        type: simple
+        label: num_users_w_clicks
+        description: >
+          Sum of pre-aggregated users with clicks.
+        agg: sum
+        expr: num_users_w_clicks
+        fill_nulls_with: 0
+
+      - name: num_users_w_wishlists
+        type: simple
+        label: num_users_w_wishlists
+        description: >
+          Sum of pre-aggregated users with wishlists.
+        agg: sum
+        expr: num_users_w_wishlists
+        fill_nulls_with: 0
+
+      - name: num_users_w_a2c_actions
+        type: simple
+        label: num_users_w_a2c_actions
+        description: >
+          Sum of pre-aggregated users with add-to-cart.
+        agg: sum
+        expr: num_users_w_a2c_actions
+        fill_nulls_with: 0
+
+      - name: num_users_w_cart_impressions
+        type: simple
+        label: num_users_w_cart_impressions
+        description: >
+          Sum of pre-aggregated users with cart impressions.
+        agg: sum
+        expr: num_users_w_cart_impressions
+        fill_nulls_with: 0
+
+      - name: num_users_w_search_impressions
+        type: simple
+        label: num_users_w_search_impressions
+        description: >
+          Sum of pre-aggregated users with search impressions.
+        agg: sum
+        expr: num_users_w_search_impressions
+        fill_nulls_with: 0
+
+      - name: num_buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of pre-aggregated attributed buyers. Catalog field Buyers
+          (bound_formula num_buyers).
+        agg: sum
+        expr: num_buyers
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of pre-aggregated attributed GMV.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: revenue
+        description: >
+          Sum of pre-aggregated attributed revenue.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: num_txn
+        type: simple
+        label: num_txn
+        description: >
+          Sum of pre-aggregated attributed transaction counts.
+        agg: sum
+        expr: num_txn
+        fill_nulls_with: 0
+
+      - name: num_order
+        type: simple
+        label: num_order
+        description: >
+          Sum of pre-aggregated attributed order counts.
+        agg: sum
+        expr: num_order
+        fill_nulls_with: 0
+
+      - name: approved_checkout_rate
+        type: ratio
+        label: "(Approved) Checkout Rate"
+        description: >
+          SUM(num_buyers) / SUM(num_users_w_a2c_actions). Matches Tableau
+          (Approved) Checkout Rate.
+        numerator: num_buyers
+        denominator: num_users_w_a2c_actions
+
+      - name: a2c_rate
+        type: ratio
+        label: A2C Rate
+        description: >
+          SUM(num_users_w_a2c_actions) / SUM(num_users_w_clicks).
+        numerator: num_users_w_a2c_actions
+        denominator: num_users_w_clicks
+
+      - name: click_rate
+        type: ratio
+        label: Click Rate
+        description: >
+          SUM(num_users_w_clicks) / SUM(num_dau).
+        numerator: num_users_w_clicks
+        denominator: num_dau
+
+      - name: conversion_rate
+        type: ratio
+        label: Conversion Rate
+        description: >
+          SUM(num_buyers) / SUM(num_dau). Matches Tableau Conversion Rate.
+        numerator: num_buyers
+        denominator: num_dau

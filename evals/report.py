@@ -100,6 +100,8 @@ def format_case_matrix(aggregates: list[CaseAggregate]) -> str:
 
 def run_to_json(run: CaseRun) -> dict[str, Any]:
     """One run; keys stay readable by ``evals/selection_report.py`` (``arm`` = variant)."""
+    if run.stored is not None:  # restored by --resume: write the original row back
+        return dict(run.stored)
     details: dict[str, Any] = {c.name: c.details for c in run.checks}
     selection = details.get("selection") or {}
     score: dict[str, Any] = {c.name: c.score for c in run.checks}

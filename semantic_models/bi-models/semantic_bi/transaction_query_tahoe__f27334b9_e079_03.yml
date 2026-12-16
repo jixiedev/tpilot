@@ -1,0 +1,692 @@
+version: 2
+
+models:
+  - name: transaction_query_tahoe__f27334b9_e079_03
+    description: >
+      Tableau Custom SQL datasource for WishX Business Development /
+      Daily Stats - BD - V2 / Custom SQL Query. Non-CN merchants from
+      wish.dim_all_merchants enriched with country geography, ERP partner
+      arrays, and MQS scorecard, LEFT JOINed to fact_trans_detail
+      aggregates at order_date × shipping_country × refund_reason.
+      Pre-aggregated GMV / orders / Wish Express / LQD measures match the
+      catalog view.sql; MetricFlow rolls them up via group-by (sum-of-slice
+      distincts for unique buyers/products). order_date is
+      date_trunc('day', cast(dt as date)).
+    config:
+      meta:
+        tableau:
+          project: WishX Business Development
+          workbook: Daily Stats - BD - V2
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,10cb8cdd-ab5c-9251-6f1d-b60a3aa08611,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/wishx_business_development/daily_stats_bd_v2/transaction_query_tahoe__f27334b9_e079_03.json
+          physical_tables:
+            - analytics.dim_refund_reasons
+            - core_data.dim_all_countries
+            - merchant_external_api.merchant_authorization
+            - supply.merchant_quality_score
+            - wish.dim_all_merchants
+            - wish.fact_trans_detail
+          hive_models:
+            - analytics__dim_refund_reasons
+            - dim_all_countries
+            - merchant_authorization
+            - merchant_quality_score
+            - wish__dim_all_merchants
+            - fact_trans_detail
+        grain: >
+          One row per non-CN merchant × (nullable) order_date ×
+          shipping_country × refund_reason after merch LEFT JOIN stat.
+          Merchants with no matching approved transactions appear with
+          NULL measure columns.
+        usage: >
+          Example group-by: metric_time__day (order_date), merchant_id,
+          bd_rep, country, shipping_country, refund_reason, region,
+          sub_region, continent, wss_tier, signup_source, partner_name.
+          Apply extract windows at query time: order_date >= date
+          '2022-04-01' (stand-in for order_time >= 1609470000 and
+          dt >= '2022-04-01'). Unique buyers/products are pre-aggregated
+          COUNT DISTINCT at the view grain — summing across days or
+          countries is sum-of-slice distincts, not global distinct.
+        query_time_filters:
+          - "order_date >= date '2022-04-01' (catalog: order_time >= 1609470000 AND dt >= '2022-04-01')"
+        query_time_group_by:
+          - "Order Week / Date Granularity parameter → truncate order_date to day|week|month|quarter|year at query time"
+          - "Metric Displayed / Select Metric parameter → pick net_gmv | net_orders | we_net_gmv | we_net_orders"
+          - "RR / Refund Metric parameter → pick orders or gross_gmv"
+          - "BigC Flag → bigc_flag dimension, or signup_source = 'BigC' / contains(lower(erps),'bigc')"
+        parity_notes:
+          - "CN exclusion and order_state not in (0,4,10) + order_approved_time is not null are baked in (population filters)."
+          - "Extract windows order_time/dt left as query-time; filter metric_time/order_date >= 2022-04-01."
+          - "order_date = date_trunc('day', cast(dt as date)) per view.sql (partition day, not from_unixtime(order_time))."
+          - "erps exposed as array_join(array_agg(partner_name), ',') varchar for MetricFlow; BigC Flag uses contains(lower(erps),'bigc')."
+          - "MQS join has no datestr prune (matches view.sql) — multiple scorecard batches per merchant can fan out before DISTINCT."
+          - "stat subquery WHERE on fact columns turns the inner LEFT JOIN into an effective inner join for rows entering the aggregate; outer merch LEFT JOIN preserves merchants with no stats."
+          - "unique_buyers / unique_prods_sold / WE variants are SUM of pre-aggregated COUNT DISTINCT — rollup ≠ global distinct."
+          - "GMV Bucket - 10000+ uses COUNT (not COUNTD) of matching rows at view grain, matching Tableau bound_formula."
+          - "% WE Net GMV / % WE Net Orders follow Tableau formula (WE Net / Net), not the operator-precedence-buggy bound_formula strings."
+          - "Metric Displayed, Order Week, RR, Top N GMV, Top N Orders are query-time only (parameters / null role)."
+          - "lqd_tax_user_side is computed in view.sql but not selected in the outer SELECT — omitted here to match exposed columns."
+    semantic_model:
+      enabled: true
+      name: transaction_query_tahoe_f27334b9_e079_03
+    agg_time_dimension: order_date
+
+    columns:
+      - name: bd_txn_stats_id
+        description: >
+          Surrogate key merchant_id|shipping_country|refund_reason|order_date
+          (empty-string coalesced). Identifies one view-grain row.
+        entity:
+          type: primary
+          name: bd_txn_stats
+          description: >
+            One BD daily-stats row at merchant × order_date ×
+            shipping_country × refund_reason (nullable stat keys when
+            the merchant has no matching transactions).
+
+      - name: merchant_id
+        description: Wish merchant ObjectId from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: Merchant ID
+
+      - name: merchant_name
+        description: Merchant display name.
+        dimension:
+          type: categorical
+          label: Merchant Name
+
+      - name: merchant_country
+        description: Merchant country code from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: merchant_country
+
+      - name: reg_time
+        description: >
+          Merchant registration timestamp from from_unixtime(reg_time).
+          Day-grain time dimension for registration cohort filters.
+        granularity: day
+        dimension:
+          type: time
+          label: Registration Date
+
+      - name: from_trusted_channel
+        description: Trusted-channel flag string ('true' / 'false').
+        dimension:
+          type: categorical
+          label: Trusted Channel
+
+      - name: is_deliverr_merchant
+        description: Deliverr merchant flag string.
+        dimension:
+          type: categorical
+          label: is_deliverr_merchant
+
+      - name: suspected_country
+        description: Suspected country code from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: suspected_country
+
+      - name: bd_rep
+        description: Business-development representative.
+        dimension:
+          type: categorical
+          label: BD Rep
+
+      - name: signup_source
+        description: Merchant signup source (e.g. Organic, BigC).
+        dimension:
+          type: categorical
+          label: Signup Source
+
+      - name: partner_name
+        description: Partner name from dim_all_merchants.
+        dimension:
+          type: categorical
+          label: partner_name
+
+      - name: region
+        description: Macro region from dim_all_countries.
+        dimension:
+          type: categorical
+          label: region
+
+      - name: sub_region
+        description: Sub-region from dim_all_countries.
+        dimension:
+          type: categorical
+          label: sub_region
+
+      - name: continent
+        description: Continent from dim_all_countries.
+        dimension:
+          type: categorical
+          label: continent
+
+      - name: score
+        description: MQS score from merchant_quality_score.
+        dimension:
+          type: categorical
+          label: MQS Score
+
+      - name: card_type
+        description: MQS card type.
+        dimension:
+          type: categorical
+          label: Card Type
+
+      - name: wss_tier
+        description: Wish Seller Standard tier.
+        dimension:
+          type: categorical
+          label: WSS Tier
+
+      - name: erps
+        description: >
+          Comma-joined ERP partner_name list from
+          merchant_authorization (array_agg → array_join).
+        dimension:
+          type: categorical
+          label: ERPs
+
+      - name: country
+        description: >
+          COALESCE(suspected_country, merchant_country) — Tableau Country.
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: bigc_flag
+        description: >
+          True when signup_source = 'BigC' OR erps contains 'bigc'
+          (case-insensitive substring).
+        dimension:
+          type: categorical
+          label: BigC Flag
+
+      - name: order_date
+        description: >
+          Day-truncated order calendar date —
+          date_trunc('day', cast(dt as date)). Default metric time;
+          true grain is day (Hive partition day).
+        granularity: day
+        dimension:
+          type: time
+          label: Order Date
+
+      - name: refund_reason
+        description: >
+          titled_name from analytics.dim_refund_reasons joined on
+          refund_reason_category.
+        dimension:
+          type: categorical
+          label: refund_reason
+
+      - name: shipping_country
+        description: Destination shipping country from fact_trans_detail.
+        dimension:
+          type: categorical
+          label: Destination Country
+
+      # --- measure columns (pre-aggregated at view grain) ---
+      - name: gmv
+        description: Non-LTD paid_amount sum (Gross GMV) at view grain.
+
+      - name: quantity
+        description: Non-LTD quantity sum at view grain.
+
+      - name: price_x_quantity
+        description: Non-LTD price × quantity sum at view grain.
+
+      - name: refunded_price_x_quantity
+        description: >
+          Non-LTD price × qty_refunded when order_state = 5.
+
+      - name: shipping_x_quantity
+        description: Non-LTD shipping × quantity sum at view grain.
+
+      - name: refunded_tax_amount
+        description: Non-LTD tax_amount when order_state = 5.
+
+      - name: tax_amount
+        description: Non-LTD tax_amount sum (Total Tax Amount).
+
+      - name: we_gmv
+        description: Non-LTD Wish Express paid_amount (WE Gross GMV).
+
+      - name: we_tax_amount
+        description: Non-LTD Wish Express tax_amount.
+
+      - name: refunds
+        description: Non-LTD refund_amount (Refunds Including Tax).
+
+      - name: we_refunds
+        description: Non-LTD Wish Express refund_amount.
+
+      - name: orders
+        description: Non-LTD line-row count (Orders).
+
+      - name: we_orders
+        description: Non-LTD Wish Express line-row count.
+
+      - name: quantity_sold
+        description: Non-LTD quantity sold.
+
+      - name: we_quantity_sold
+        description: Non-LTD Wish Express quantity sold.
+
+      - name: refunded_orders
+        description: Non-LTD line rows with state = 5.
+
+      - name: we_refunded_orders
+        description: Non-LTD Wish Express line rows with state = 5.
+
+      - name: unique_prods_sold
+        description: >
+          COUNT DISTINCT product_id (non-LTD) at view grain —
+          sum-of-slices on rollup.
+
+      - name: we_unique_prods_sold
+        description: >
+          COUNT DISTINCT Wish Express product_id (non-LTD) at view grain.
+
+      - name: unique_buyers
+        description: >
+          COUNT DISTINCT user_id (non-LTD) at view grain —
+          sum-of-slices on rollup.
+
+      - name: we_unique_buyers
+        description: >
+          COUNT DISTINCT Wish Express user_id (non-LTD) at view grain.
+
+      - name: refunds_excluding_fraud_uc
+        description: >
+          Non-LTD refund_amount excluding refund_reason_category in
+          (4, 17, 28).
+
+      - name: lqd_gmv_user_side
+        description: LTD paid_amount when order_state = 3.
+
+      - name: lqd_orders_all
+        description: LTD line-row count (All LQD Orders).
+
+      - name: lqd_orders_user_side
+        description: LTD line rows with order_state = 3 (LQD Winning Orders).
+
+      - name: lqd_gmv_paid_to_merchant
+        description: >
+          LTD (cost + shipping_cost) when order_state = 3.
+
+    metrics:
+      # --- simple additive / pre-aggregated sums ---
+      - name: gross_gmv
+        type: simple
+        label: Gross GMV
+        description: Sum of non-LTD paid_amount (gmv) at the queried grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: Sum of non-LTD quantity at the queried grain.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: price_x_quantity
+        type: simple
+        label: Price x Quantity
+        description: Sum of non-LTD price × quantity.
+        agg: sum
+        expr: price_x_quantity
+        fill_nulls_with: 0
+
+      - name: refunded_price_x_quantity
+        type: simple
+        label: Refunded Price x Quantity
+        description: Sum of refunded price × qty_refunded (order_state = 5).
+        agg: sum
+        expr: refunded_price_x_quantity
+        fill_nulls_with: 0
+
+      - name: shipping_x_quantity
+        type: simple
+        label: Shipping x Quantity
+        description: Sum of non-LTD shipping × quantity.
+        agg: sum
+        expr: shipping_x_quantity
+        fill_nulls_with: 0
+
+      - name: refunded_tax_amount
+        type: simple
+        label: Refunded Tax Amount
+        description: Sum of non-LTD tax_amount on order_state = 5 rows.
+        agg: sum
+        expr: refunded_tax_amount
+        fill_nulls_with: 0
+
+      - name: total_tax_amount
+        type: simple
+        label: Total Tax Amount
+        description: Sum of non-LTD tax_amount.
+        agg: sum
+        expr: tax_amount
+        fill_nulls_with: 0
+
+      - name: refunds_including_tax
+        type: simple
+        label: Refunds (Including Tax)
+        description: Sum of non-LTD refund_amount.
+        agg: sum
+        expr: refunds
+        fill_nulls_with: 0
+
+      - name: refunds_excluding_fraud_uc
+        type: simple
+        label: Refunds Excluding Suspected Fraud + User Canceled
+        description: >
+          Sum of non-LTD refund_amount excluding categories 4, 17, 28.
+        agg: sum
+        expr: refunds_excluding_fraud_uc
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: Sum of non-LTD line-row counts.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: refunded_orders
+        type: simple
+        label: Refunded Orders
+        description: Sum of non-LTD state = 5 line-row counts.
+        agg: sum
+        expr: refunded_orders
+        fill_nulls_with: 0
+
+      - name: quantity_sold
+        type: simple
+        label: Quantity Sold
+        description: Sum of non-LTD quantity sold.
+        agg: sum
+        expr: quantity_sold
+        fill_nulls_with: 0
+
+      - name: unique_prods_sold
+        type: simple
+        label: Unique Products Sold
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT product_id (non-LTD).
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: unique_prods_sold
+        fill_nulls_with: 0
+
+      - name: unique_buyers
+        type: simple
+        label: Unique Buyers
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT user_id (non-LTD).
+          Rollup is sum-of-slice distincts.
+        agg: sum
+        expr: unique_buyers
+        fill_nulls_with: 0
+
+      - name: we_gross_gmv
+        type: simple
+        label: WE Gross GMV
+        description: Sum of non-LTD Wish Express paid_amount.
+        agg: sum
+        expr: we_gmv
+        fill_nulls_with: 0
+
+      - name: we_tax_amount
+        type: simple
+        label: WE Tax Amount
+        description: Sum of non-LTD Wish Express tax_amount.
+        agg: sum
+        expr: we_tax_amount
+        fill_nulls_with: 0
+
+      - name: we_refunds
+        type: simple
+        label: WE Refunds
+        description: Sum of non-LTD Wish Express refund_amount.
+        agg: sum
+        expr: we_refunds
+        fill_nulls_with: 0
+
+      - name: we_orders
+        type: simple
+        label: WE Orders
+        description: Sum of non-LTD Wish Express line-row counts.
+        agg: sum
+        expr: we_orders
+        fill_nulls_with: 0
+
+      - name: we_refunded_orders
+        type: simple
+        label: WE Refunded Orders
+        description: Sum of non-LTD Wish Express state = 5 line-row counts.
+        agg: sum
+        expr: we_refunded_orders
+        fill_nulls_with: 0
+
+      - name: we_quantity_sold
+        type: simple
+        label: WE Quantity Sold
+        description: Sum of non-LTD Wish Express quantity.
+        agg: sum
+        expr: we_quantity_sold
+        fill_nulls_with: 0
+
+      - name: we_unique_prods_sold
+        type: simple
+        label: WE Unique Products Sold
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT Wish Express product_id.
+        agg: sum
+        expr: we_unique_prods_sold
+        fill_nulls_with: 0
+
+      - name: we_unique_buyers
+        type: simple
+        label: WE Unique Buyers
+        description: >
+          Sum of pre-aggregated COUNT DISTINCT Wish Express user_id.
+        agg: sum
+        expr: we_unique_buyers
+        fill_nulls_with: 0
+
+      - name: all_lqd_orders
+        type: simple
+        label: All LQD Orders
+        description: Sum of LTD line-row counts.
+        agg: sum
+        expr: lqd_orders_all
+        fill_nulls_with: 0
+
+      - name: lqd_gmv_user_side
+        type: simple
+        label: LQD GMV User Side
+        description: Sum of LTD paid_amount where order_state = 3.
+        agg: sum
+        expr: lqd_gmv_user_side
+        fill_nulls_with: 0
+
+      - name: lqd_winning_orders
+        type: simple
+        label: LQD Winning Orders
+        description: Sum of LTD line rows with order_state = 3.
+        agg: sum
+        expr: lqd_orders_user_side
+        fill_nulls_with: 0
+
+      - name: lqd_gmv_paid_to_merchant
+        type: simple
+        label: LQD GMV Paid out to Merchant
+        description: Sum of LTD (cost + shipping_cost) where order_state = 3.
+        agg: sum
+        expr: lqd_gmv_paid_to_merchant
+        fill_nulls_with: 0
+
+      # --- derived net / test measures (row expr then SUM) ---
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: >
+          SUM(gmv) - (SUM(IFNULL(refunds,0)) - SUM(IFNULL(refunded_tax_amount,0))).
+        agg: sum
+        expr: "gmv - coalesce(refunds, 0) + coalesce(refunded_tax_amount, 0)"
+        fill_nulls_with: 0
+
+      - name: net_orders
+        type: simple
+        label: Net Orders
+        description: SUM(orders) - SUM(IFNULL(refunded_orders, 0)).
+        agg: sum
+        expr: "orders - coalesce(refunded_orders, 0)"
+        fill_nulls_with: 0
+
+      - name: net_price
+        type: simple
+        label: Net Price
+        description: >
+          SUM(price_x_quantity) - SUM(IFNULL(refunded_price_x_quantity, 0)).
+        agg: sum
+        expr: "price_x_quantity - coalesce(refunded_price_x_quantity, 0)"
+        fill_nulls_with: 0
+
+      - name: we_net_gmv
+        type: simple
+        label: WE Net GMV
+        description: SUM(we_gmv) - SUM(IFNULL(we_refunds, 0)).
+        agg: sum
+        expr: "we_gmv - coalesce(we_refunds, 0)"
+        fill_nulls_with: 0
+
+      - name: we_net_orders
+        type: simple
+        label: WE Net Orders
+        description: SUM(we_orders) - SUM(IFNULL(we_refunded_orders, 0)).
+        agg: sum
+        expr: "we_orders - coalesce(we_refunded_orders, 0)"
+        fill_nulls_with: 0
+
+      - name: test
+        type: simple
+        label: Test
+        description: SUM(gmv - IFNULL(refunds, 0)).
+        agg: sum
+        expr: "gmv - coalesce(refunds, 0)"
+        fill_nulls_with: 0
+
+      # --- count distinct / conditional merchant counts ---
+      - name: merchants
+        type: simple
+        label: Merchants
+        description: COUNT DISTINCT merchant_id.
+        agg: count_distinct
+        expr: merchant_id
+
+      - name: merchants_in_lqd
+        type: simple
+        label: Merchants in LQD
+        description: >
+          COUNT DISTINCT merchant_id where lqd_orders_user_side > 0.
+        agg: count_distinct
+        expr: "case when lqd_orders_user_side > 0 then merchant_id end"
+
+      - name: gmv_bucket
+        type: simple
+        label: GMV Bucket
+        description: >
+          COUNT DISTINCT merchant_id where net GMV (gmv - refunds) is in
+          [0, 1000).
+        agg: count_distinct
+        expr: >
+          case
+            when gmv - coalesce(refunds, 0) >= 0
+              and gmv - coalesce(refunds, 0) < 1000
+            then merchant_id
+          end
+
+      - name: gmv_bucket_10000_plus
+        type: simple
+        label: GMV Bucket - 10000+
+        description: >
+          COUNT (not distinct) of view-grain rows where
+          gmv - IFNULL(refunds,0) >= 10000.
+        agg: sum
+        expr: >
+          case
+            when gmv - coalesce(refunds, 0) >= 10000 then 1
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: trusted_merchants
+        type: simple
+        label: Trusted Merchants
+        description: >
+          COUNT DISTINCT merchant_id where from_trusted_channel = 'true'.
+        agg: count_distinct
+        expr: >
+          case
+            when from_trusted_channel = 'true' then merchant_id
+          end
+
+      - name: we_merchants_w_transactions
+        type: simple
+        label: WE Merchants w Transactions
+        description: COUNT DISTINCT merchant_id where we_gmv > 0.
+        agg: count_distinct
+        expr: "case when we_gmv > 0 then merchant_id end"
+
+      - name: we_trusted_merchants
+        type: simple
+        label: WE Trusted Merchants
+        description: >
+          COUNT DISTINCT merchant_id where trusted channel and we_gmv > 0.
+        agg: count_distinct
+        expr: >
+          case
+            when from_trusted_channel = 'true' and we_gmv > 0
+            then merchant_id
+          end
+
+      # --- ratios ---
+      - name: pct_we_net_gmv
+        type: ratio
+        label: "% WE Net GMV"
+        description: WE Net GMV / Net GMV (Tableau formula).
+        numerator: we_net_gmv
+        denominator: net_gmv
+
+      - name: pct_we_net_orders
+        type: ratio
+        label: "% WE Net Orders"
+        description: WE Net Orders / Net Orders (Tableau formula).
+        numerator: we_net_orders
+        denominator: net_orders
+
+      - name: refund_rate
+        type: ratio
+        label: Refund Rate
+        description: SUM(refunds) / SUM(gmv).
+        numerator: refunds_including_tax
+        denominator: gross_gmv
+
+      - name: refund_rate_excluding_fraud_uc
+        type: ratio
+        label: Refund Rate (Excluding User Canceled + Suspected Fraud)
+        description: SUM(refunds_excluding_fraud_uc) / SUM(gmv).
+        numerator: refunds_excluding_fraud_uc
+        denominator: gross_gmv

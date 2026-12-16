@@ -1,0 +1,183 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__63118e50_7225_20
+    description: >
+      Brand Protection / VCPE Metrics Custom SQL logical view. One row per
+      Hive partition day with pre-aggregated distinct-job inbound and
+      outbound counts for YELLOW-tier EverC VCPE, true_tags outbound
+      (action=122, source=600), and VCPE audit (normal queue_type=1 and
+      in-house queue_type!=1) inbound/outbound. Implements Tableau Custom
+      SQL over Hive refs; does not rewrite the physical models.
+    config:
+      meta:
+        tableau:
+          project: Brand Protection
+          workbook: VCPE Metrics
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,eb1b5e47-0b24-2b62-b450-993848cdeba9,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/brand_protection/vcpe_metrics/custom_sql_query_sweeper__63118e50_7225_20.json
+          physical_tables:
+            - sweeper.ip_violation_everc_ml_job_result
+            - sweeper.ipv_audit_events
+            - sweeper.ipv_audit_results
+            - sweeper.true_tags
+          hive_models:
+            - ip_violation_everc_ml_job_result
+            - ipv_audit_events
+            - ipv_audit_results
+            - true_tags
+        timezone: UTC
+        grain: >
+          One row per partition day (metric_day) after LEFT JOINing daily
+          pre-aggregated distinct-job counts onto the YELLOW EverC inbound
+          spine. Measure columns are already COUNT DISTINCT at day grain.
+        usage: >
+          Group by metric_time__day (metric_day). Sum the pre-aggregated
+          job-count metrics to match Tableau SUM on the extract columns.
+          Apply metric_day >= date '2023-03-01' as a query-time filter to
+          match the Tableau extract window. Summing daily distinct counts
+          across days is sum-of-daily-distincts, not a global distinct.
+        query_time_filters:
+          - "metric_day >= date '2023-03-01' (Tableau extract window on every CTE; omitted from view SQL)"
+        query_time_group_by:
+          - metric_day
+        parity_notes:
+          - "Omitted dt >= '2023-03-01' on every CTE (extract lookback → query-time)."
+          - "Omitted ORDER BY 1 DESC (presentation-only)."
+          - "Renamed view.sql alias day → metric_day (MetricFlow reserves day as a time grain)."
+          - "Catalog lists job-count fields as role=dimension (Tableau Custom SQL import); modeled as summable pre-aggregated measure columns + simple sum metrics so MetricFlow matches Tableau SUM on the extract."
+          - "ipv_audit_results uses Hive wrapper load_dt (cast of partition dt) as the day key; equivalent to view.sql dt."
+          - "ipv_audit_events / EverC / true_tags dt cast to date for join parity across wrappers."
+          - "Audit outbound IN (select tagging_job_id from ipv_audit_events where is_vcpe = true) is unscoped by day — matches view.sql (all-time VCPE tagging_job_id set)."
+          - "Preserved risk_tier = 'YELLOW', is_vcpe = true, queue_type = 1 / != 1, action = 1 (audit inbound), action = 122 + source = 600 + ipvrobot user_id exclusion (outbound)."
+          - "Spine is vcpe (YELLOW EverC inbound days); days with only audit/outbound activity and no YELLOW EverC inbound are dropped — matches view.sql FROM vcpe LEFT JOIN …."
+          - "SUM across days of pre-aggregated COUNT DISTINCT is sum-of-daily-distincts (same as Tableau on this extract), not a range-wide distinct."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_63118e50_7225_20
+    agg_time_dimension: metric_day
+
+    columns:
+      - name: vcpe_metrics_day_id
+        description: >
+          Surrogate primary key — cast(metric_day as varchar). One
+          YELLOW-EverC inbound day row with LEFT JOINed audit/outbound
+          pre-aggregates.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: vcpe_metrics_day
+          description: >
+            One partition day of VCPE inbound/outbound and VCPE audit
+            volume metrics.
+
+      - name: metric_day
+        description: >
+          UTC Hive partition day from the EverC VCPE inbound spine
+          (ip_violation_everc_ml_job_result.dt), aliased day in view.sql.
+          True grain is day. Default metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: day
+          is_partition: true
+
+      - name: vcpe_inbound_jobs
+        description: >
+          Pre-aggregated count(distinct job_id) of YELLOW-tier EverC ML
+          evaluations for this day (view.sql VCPE_INBOUND_Jobs).
+
+      - name: vcpe_outbound_jobs
+        description: >
+          Pre-aggregated count(distinct job_id) from true_tags where
+          action = 122, source = 600, excluding ipvrobot user_id
+          (view.sql VCPE_OUTBOUND_Jobs / reg.vcpe_output).
+
+      - name: vcpe_audit_inbound_jobs
+        description: >
+          Pre-aggregated count(distinct tagging_job_id) from
+          ipv_audit_events where is_vcpe, queue_type = 1 (NORMAL),
+          action = 1 (JOB_CREATED) (view.sql VCPE_AUDIT_INBOUND_Jobs).
+
+      - name: vcpe_audit_outbound_jobs
+        description: >
+          Pre-aggregated count(distinct tagging_job_id) from
+          ipv_audit_results where tagging_job_id is in the all-time
+          is_vcpe event set and queue_type = 1
+          (view.sql VCPE_AUDIT_OUTBOUND_Jobs).
+
+      - name: vcpe_audit_in_house_inbound_jobs
+        description: >
+          Pre-aggregated count(distinct tagging_job_id) from
+          ipv_audit_events where is_vcpe and queue_type != 1
+          (view.sql VCPE_AUDIT_IN_HOUSE_INBOUND_Jobs).
+
+      - name: vcpe_audit_in_house_outbound_jobs
+        description: >
+          Pre-aggregated count(distinct tagging_job_id) from
+          ipv_audit_results where tagging_job_id is in the all-time
+          is_vcpe event set and queue_type != 1
+          (view.sql VCPE_AUDIT_IN_HOUSE_OUTBOUND_Jobs).
+
+    metrics:
+      - name: vcpe_inbound_jobs
+        type: simple
+        label: VCPE_INBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct job_id) for
+          YELLOW-tier EverC VCPE inbound jobs.
+        agg: sum
+        expr: vcpe_inbound_jobs
+        fill_nulls_with: 0
+
+      - name: vcpe_outbound_jobs
+        type: simple
+        label: VCPE_OUTBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct job_id) for VCPE
+          true_tags outbound (action=122, source=600, non-ipvrobot).
+        agg: sum
+        expr: vcpe_outbound_jobs
+        fill_nulls_with: 0
+
+      - name: vcpe_audit_inbound_jobs
+        type: simple
+        label: VCPE_AUDIT_INBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct tagging_job_id) for
+          VCPE audit NORMAL-queue inbound (action=1).
+        agg: sum
+        expr: vcpe_audit_inbound_jobs
+        fill_nulls_with: 0
+
+      - name: vcpe_audit_outbound_jobs
+        type: simple
+        label: VCPE_AUDIT_OUTBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct tagging_job_id) for
+          VCPE audit NORMAL-queue outbound results.
+        agg: sum
+        expr: vcpe_audit_outbound_jobs
+        fill_nulls_with: 0
+
+      - name: vcpe_audit_in_house_inbound_jobs
+        type: simple
+        label: VCPE_AUDIT_IN_HOUSE_INBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct tagging_job_id) for
+          VCPE audit in-house inbound.
+        agg: sum
+        expr: vcpe_audit_in_house_inbound_jobs
+        fill_nulls_with: 0
+
+      - name: vcpe_audit_in_house_outbound_jobs
+        type: simple
+        label: VCPE_AUDIT_IN_HOUSE_OUTBOUND_Jobs
+        description: >
+          Sum of pre-aggregated daily count(distinct tagging_job_id) for
+          VCPE audit in-house outbound results.
+        agg: sum
+        expr: vcpe_audit_in_house_outbound_jobs
+        fill_nulls_with: 0

@@ -1,0 +1,215 @@
+version: 2
+
+models:
+  - name: custom_sql_query_bi__fabb57cf_bb66_96
+    description: >
+      Tableau Custom SQL datasource for Product Data / Refund Dash /
+      Custom SQL Query. Monthly refund rates by refund-reason group and
+      eat-cost platform from wish.fact_trans_detail. Keeps transaction-
+      variation line grain after the same business filters as view.sql;
+      MetricFlow reproduces catalog measures via count_distinct / sum +
+      group-by on order_approved_month × refund_reason_group × eat.
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: Refund Dash
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,4da4483c-07eb-e5ac-b3cf-742e721f103f,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/refund_dash/custom_sql_query_bi__fabb57cf_bb66_96.json
+          physical_tables:
+            - wish.fact_trans_detail
+          hive_models:
+            - fact_trans_detail
+        timezone: America/Los_Angeles
+        grain: >
+          One row per transaction variation (transaction_variation_id)
+          after business filters on fact_trans_detail. Catalog view.sql
+          is one row per (order_approved_month, refund_reason_group, eat);
+          MetricFlow rollup by those dimensions reproduces that grain.
+        usage: >
+          Example group-by: metric_time / order_approved_month,
+          refund_reason_group, eat (Platform). Apply extract windows as
+          query-time filters (see query_time_filters). Ratio metrics
+          gmv_refund_rate and order_refund_rate recompute from their
+          simple numerators/denominators at the queried grain.
+        query_time_filters:
+          - "date(from_unixtime(order_approved_time, 'America/Los_Angeles')) >= date '2024-01-01' (catalog extract start; not baked into the view)"
+          - "date_trunc('month', date(from_unixtime(order_approved_time, 'America/Los_Angeles'))) < date_trunc('month', current_date) (catalog incomplete-month lag; not baked into the view)"
+        query_time_group_by:
+          - order_approved_month
+          - refund_reason_group
+          - eat
+        parity_notes:
+          - >
+            Finer grain than catalog GROUP BY 1,2,3 so MetricFlow can
+            count_distinct m_transaction_id / sum measures; group by
+            order_approved_month, refund_reason_group, eat for sheet parity.
+          - >
+            Omitted extract windows order_approved >= 2024-01-01 and
+            month < current month as query-time filters.
+          - >
+            Kept business filters (dummy variation_id exclusion, payment/
+            approved time present, state not in 0/4/10, refunded_time
+            ordering) in the view WHERE to match view.sql.
+          - >
+            refund_reason_group CASE labels and codes match view.sql
+            exactly (including codes with no else → null).
+          - >
+            eat CASE: merchant_eat_cost_ratio = 1 → Merchant Eat Cost,
+            else Wish Eat Cost (catalog field Platform).
+          - >
+            refunded_orders uses count_distinct on
+            refunded_m_transaction_id (null unless order_state = 5),
+            equivalent to view.sql COUNT(DISTINCT CASE WHEN order_state
+            = 5 THEN m_transaction_id END).
+          - >
+            total_orders is count_distinct m_transaction_id.
+          - >
+            refund_gmv is SUM of line refund_amount when order_state = 5.
+          - >
+            gmv_variation is the per-line paid_price/shipping/tax/FRS/
+            discount allocation expression (cast double); MetricFlow SUM
+            matches view.sql SUM. Catalog ROUND(..., 2) on the grouped
+            SUM is not applied — slight decimal-display parity gap.
+          - >
+            Multi-slice queries without order_approved_month /
+            refund_reason_group / eat in the group-by yield true distinct
+            m_transaction_id (MetricFlow); Tableau SUM(refunded_orders) /
+            SUM(total_orders) over extract slices yields sum-of-slice
+            distincts — call with those dims for sheet parity.
+          - >
+            Time from order_approved_time via from_unixtime(...,
+            'America/Los_Angeles'), month grain; not Hive dt partition.
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_bi_fabb57cf_bb66_96
+    agg_time_dimension: order_approved_month
+    primary_entity: refund_dash_variation_line
+
+    columns:
+      - name: transaction_variation_id
+        description: >
+          Surrogate key from Hive fact_trans_detail
+          (c_transaction_id|variation_id) at line grain.
+
+      - name: m_transaction_id
+        description: >
+          Merchant transaction identifier; COUNT(DISTINCT) key for
+          total_orders.
+        entity:
+          type: foreign
+          name: merchant_transaction
+          description: >
+            Distinct key for total_orders and refunded_orders.
+
+      - name: order_approved_month
+        description: >
+          Month-truncated Pacific calendar date from
+          date_trunc('month', date(from_unixtime(order_approved_time,
+          'America/Los_Angeles'))). True grain is month (not day).
+          Tableau field Order Approved Month.
+        granularity: month
+        dimension:
+          type: time
+          label: Order Approved Month
+
+      - name: refund_reason_group
+        description: >
+          Refund reason bucket from view.sql CASE on
+          refund_reason_category (Buyer Remorse, Deprecated, Buyer Fraud,
+          Merchant Fraud, Fulfillment/Inventory variants, INR, Logistics
+          Issue, One Off, Other, SNAD, Unknown, Wish Local variants,
+          Risk; else null). Tableau field Refund Reason.
+        dimension:
+          type: categorical
+          label: Refund Reason
+
+      - name: eat
+        description: >
+          Eat-cost platform from view.sql CASE: Merchant Eat Cost when
+          merchant_eat_cost_ratio = 1, else Wish Eat Cost. Tableau field
+          Platform.
+        dimension:
+          type: categorical
+          label: Platform
+
+      - name: refunded_m_transaction_id
+        description: >
+          m_transaction_id when order_state = 5, else null. Input for
+          refunded_orders count_distinct (view.sql COUNT(DISTINCT CASE
+          WHEN order_state = 5 THEN m_transaction_id END)).
+
+      - name: refund_gmv
+        description: >
+          refund_amount when order_state = 5, else null. Line contribution
+          to view.sql sum(case when order_state = 5 then refund_amount end).
+
+      - name: gmv_variation
+        description: >
+          Per-line GMV variation: paid_price + paid_shipping plus
+          allocated tax_amount and flat_rate_shipping minus allocated
+          (discount_amount + total_credits_applied), with zero allocation
+          when subtotal + total_shipping = 0. Cast to double; view.sql
+          rounds the grouped SUM to 2 decimals.
+
+    metrics:
+      - name: refunded_orders
+        type: simple
+        label: Refunded Orders
+        description: >
+          Distinct merchant transactions with order_state = 5
+          (view.sql count(distinct case when order_state = 5 then
+          m_transaction_id end)).
+        agg: count_distinct
+        expr: refunded_m_transaction_id
+
+      - name: total_orders
+        type: simple
+        label: total_orders
+        description: >
+          Distinct merchant transactions at the queried grain
+          (view.sql count(distinct m_transaction_id)).
+        agg: count_distinct
+        expr: m_transaction_id
+
+      - name: refund_gmv
+        type: simple
+        label: Refund GMV
+        description: >
+          Sum of refund_amount on lines with order_state = 5
+          (view.sql sum(case when order_state = 5 then refund_amount end)).
+        agg: sum
+        expr: refund_gmv
+        fill_nulls_with: 0
+
+      - name: gmv_variation
+        type: simple
+        label: gmv_variation
+        description: >
+          Sum of per-line gmv_variation allocation expression
+          (view.sql SUM before ROUND).
+        agg: sum
+        expr: gmv_variation
+        fill_nulls_with: 0
+
+      - name: gmv_refund_rate
+        type: ratio
+        label: GMV Refund Rate
+        description: >
+          sum(refund_gmv) / sum(gmv_variation) — Tableau GMV Refund Rate
+          (bound_formula sum(refund_gmv)/sum(gmv_variation)).
+        numerator: refund_gmv
+        denominator: gmv_variation
+
+      - name: order_refund_rate
+        type: ratio
+        label: Order Refund Rate
+        description: >
+          sum(refunded_orders) / sum(total_orders) — Tableau Order Refund
+          Rate (bound_formula sum(refunded_orders)/sum(total_orders)).
+          At the catalog group-by grain this matches the extract; across
+          slices MetricFlow uses true distincts, not sum-of-slice
+          distincts.
+        numerator: refunded_orders
+        denominator: total_orders

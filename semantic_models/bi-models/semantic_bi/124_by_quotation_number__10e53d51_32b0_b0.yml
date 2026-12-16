@@ -1,0 +1,322 @@
+version: 2
+
+models:
+  - name: 124_by_quotation_number__10e53d51_32b0_b0
+    description: >
+      Quotation-level 124 performance metrics (counts, delivery rates,
+      TTD / transit percentiles) for large-cargo parcels joined to
+      WishPost order full-cycle. Logical view matching Logistics /
+      124 performance data Custom SQL. Pre-aggregated at report_date ×
+      quotation_number because MetricFlow cannot reproduce
+      approx_percentile.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: 124 performance data
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,7a9f6f8e-c92a-2b70-b338-3cf92900d5d7,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/124_performance_data/124_by_quotation_number__10e53d51_32b0_b0.json
+          physical_tables:
+            - wishpost.large_cargo_logistics_linehaul_bill_parcel_map_cn_mongo
+            - wishpost.wishpost_order_clean_full_cycle_all
+          hive_models:
+            - large_cargo_logistics_linehaul_bill_parcel_map_cn_mongo
+            - wishpost_order_clean_full_cycle_all
+        grain: >
+          One row per (report_date, quotation_number) after tracking-level
+          join then quotation-level count distinct / approx_percentile /
+          rate aggregates. report_date is current_date (extract as-of).
+        usage: >
+          Group by metric_time__day (report_date), quotation_number, and
+          optionally country to match the Custom SQL extract grain.
+          Measures are pre-aggregated at quotation_number — do not roll
+          up quotations expecting reweighted rates or true pooled
+          percentiles. Summing tracking_id_cnt across quotations is
+          approximate only when tracking_ids do not span quotations.
+        query_time_group_by:
+          - report_date
+          - quotation_number
+          - country
+        parity_notes:
+          - >
+            INNER JOIN wishpost_order_clean_full_cycle_all.tracking_id_post
+            = large_cargo_logistics_linehaul_bill_parcel_map_cn_mongo.tracking_number
+            (Custom SQL comma-join + WHERE equality). Map table may fan
+            out a tracking_number across dumps/partitions; counts use
+            count(distinct) so rates stay stable, but percentiles can
+            overweight duplicated trackings (same as Tableau SQL).
+          - >
+            Preserved a.dt = current_date - interval '1' day snapshot
+            partition (Hive wrapper exposes dt as date, so varchar cast
+            from view.sql is dropped).
+          - >
+            Baked arrive_carrier_ts >= (CST now − 90 days) using
+            to_unixtime(current_timestamp) + 28800, matching view.sql
+            format_datetime window. Not query-time because arrive_carrier
+            is not on the extract output.
+          - >
+            Baked lcl.dt > (now − 100 days) partition window from
+            view.sql. Not query-time because lcl.dt is not on the extract
+            output.
+          - >
+            Sentinel 9999 for missing TTD / transit endpoints; percentile
+            outputs null when the rounded approx_percentile equals 9999.
+            D_flag buckets use raw a.arrive_carrier_ts (not coalesced 0).
+          - >
+            Matched Custom SQL pre-aggregation (approx_percentile cannot
+            be expressed as a MetricFlow simple agg). Rate and percentile
+            metrics valid at report_date × quotation_number grain only.
+    semantic_model:
+      enabled: true
+      name: by_quotation_number_10e53d51_32b0_b0
+    agg_time_dimension: report_date
+    primary_entity: quotation_number_report
+
+    columns:
+      - name: report_date
+        description: >
+          current_date as-of marker from the Custom SQL extract
+          (calendar day grain).
+        granularity: day
+        dimension:
+          type: time
+          label: report_date
+
+      - name: quotation_number
+        description: >
+          combined_order_number from the large-cargo linehaul bill /
+          parcel map (group key of the Custom SQL).
+        dimension:
+          type: categorical
+          label: quotation_number
+
+      - name: country
+        description: >
+          max(coalesce(shipping_country, order_recipient_country_short_en))
+          per quotation_number.
+        dimension:
+          type: categorical
+          label: country
+
+      - name: tracking_id_cnt
+        description: >
+          count(distinct tracking_id) at report_date × quotation_number.
+
+      - name: tracking_id_post_cnt
+        description: >
+          count(distinct tracking_id_post) at report_date × quotation_number.
+
+      - name: ttd_p90
+        description: >
+          round(approx_percentile(ttd, 1, 0.90, 0.001), 1); null when
+          rounded value is 9999. ttd = (delivered_ts −
+          released_to_merchant_time) / 86400.
+
+      - name: ttd_p95
+        description: >
+          round(approx_percentile(ttd, 1, 0.95, 0.001), 1); null when
+          rounded value is 9999.
+
+      - name: transit_time_p90
+        description: >
+          round(approx_percentile(transit_time, 1, 0.90, 0.001), 1); null
+          when rounded value is 9999. transit_time = (delivered_ts −
+          coalesce(pickup_ts, arrive_hub_ts, arrive_warehouse_ts)) / 86400.
+
+      - name: transit_time_p95
+        description: >
+          round(approx_percentile(transit_time, 1, 0.95, 0.001), 1); null
+          when rounded value is 9999.
+
+      - name: arrive_carrier_ttd_p90
+        description: >
+          round(approx_percentile(arrive_carrier_ttd, 1, 0.90, 0.001), 1);
+          null when rounded value is 9999.
+
+      - name: arrive_carrier_ttd_p95
+        description: >
+          round(approx_percentile(arrive_carrier_ttd, 1, 0.95, 0.001), 1);
+          null when rounded value is 9999.
+
+      - name: arrive_transit_hub_ttd_p90
+        description: >
+          round(approx_percentile(arrive_transit_hub_ttd, 1, 0.90, 0.001), 1);
+          null when rounded value is 9999.
+
+      - name: arrive_transit_hub_ttd_p95
+        description: >
+          round(approx_percentile(arrive_transit_hub_ttd, 1, 0.95, 0.001), 1);
+          null when rounded value is 9999.
+
+      - name: d14_on_time_rate
+        description: >
+          count(distinct D14_on_time) / count(distinct tracking_id);
+          D14_on_time when transit_time <= 14 days.
+
+      - name: delivery_rate
+        description: >
+          count(distinct tracking_id where delivered_ts <> 0) /
+          count(distinct tracking_id).
+
+      - name: less6d_delivery_rate
+        description: >
+          share of tracking_ids with D_flag = 6 (delivered within 6 days
+          of arrive_carrier_ts).
+
+      - name: less7d_delivery_rate
+        description: >
+          share of tracking_ids with D_flag in (6, 7).
+
+      - name: less8d_delivery_rate
+        description: >
+          share of tracking_ids with D_flag in (6, 7, 8).
+
+      - name: over8d_delivery_rate
+        description: >
+          share of tracking_ids with D_flag = 0 (delivered but > 8 days
+          from arrive_carrier_ts).
+
+    metrics:
+      - name: tracking_id_cnt
+        type: simple
+        label: tracking_id_cnt
+        description: >
+          Pre-aggregated count(distinct tracking_id) at report_date ×
+          quotation_number.
+        agg: sum
+        expr: tracking_id_cnt
+
+      - name: tracking_id_post_cnt
+        type: simple
+        label: tracking_id_post_cnt
+        description: >
+          Pre-aggregated count(distinct tracking_id_post) at report_date ×
+          quotation_number.
+        agg: sum
+        expr: tracking_id_post_cnt
+
+      - name: ttd_p90
+        type: simple
+        label: ttd_p90
+        description: >
+          Pre-aggregated approx p90 TTD (days) at extract grain. Not a
+          true pooled percentile when rolled up across quotations.
+        agg: average
+        expr: ttd_p90
+
+      - name: ttd_p95
+        type: simple
+        label: ttd_p95
+        description: >
+          Pre-aggregated approx p95 TTD (days) at extract grain. Not a
+          true pooled percentile when rolled up across quotations.
+        agg: average
+        expr: ttd_p95
+
+      - name: transit_time_p90
+        type: simple
+        label: transit_time_p90
+        description: >
+          Pre-aggregated approx p90 transit time (days) at extract grain.
+        agg: average
+        expr: transit_time_p90
+
+      - name: transit_time_p95
+        type: simple
+        label: transit_time_p95
+        description: >
+          Pre-aggregated approx p95 transit time (days) at extract grain.
+        agg: average
+        expr: transit_time_p95
+
+      - name: arrive_carrier_ttd_p90
+        type: simple
+        label: arrive_carrier_ttd_p90
+        description: >
+          Pre-aggregated approx p90 arrive-carrier TTD (days) at extract
+          grain.
+        agg: average
+        expr: arrive_carrier_ttd_p90
+
+      - name: arrive_carrier_ttd_p95
+        type: simple
+        label: arrive_carrier_ttd_p95
+        description: >
+          Pre-aggregated approx p95 arrive-carrier TTD (days) at extract
+          grain.
+        agg: average
+        expr: arrive_carrier_ttd_p95
+
+      - name: arrive_transit_hub_ttd_p90
+        type: simple
+        label: arrive_transit_hub_ttd_p90
+        description: >
+          Pre-aggregated approx p90 arrive-transit-hub TTD (days) at
+          extract grain.
+        agg: average
+        expr: arrive_transit_hub_ttd_p90
+
+      - name: arrive_transit_hub_ttd_p95
+        type: simple
+        label: arrive_transit_hub_ttd_p95
+        description: >
+          Pre-aggregated approx p95 arrive-transit-hub TTD (days) at
+          extract grain.
+        agg: average
+        expr: arrive_transit_hub_ttd_p95
+
+      - name: d14_on_time_rate
+        type: simple
+        label: D14_on_time_rate
+        description: >
+          Pre-aggregated D14 on-time rate at report_date ×
+          quotation_number. Averaging across quotations is not a
+          reweighted rate.
+        agg: average
+        expr: d14_on_time_rate
+
+      - name: delivery_rate
+        type: simple
+        label: delivery_rate
+        description: >
+          Pre-aggregated delivery rate at extract grain. Not reweighted
+          when rolled up across quotations.
+        agg: average
+        expr: delivery_rate
+
+      - name: less6d_delivery_rate
+        type: simple
+        label: less6d_delivery_rate
+        description: >
+          Pre-aggregated <=6d arrive-carrier delivery rate at extract
+          grain.
+        agg: average
+        expr: less6d_delivery_rate
+
+      - name: less7d_delivery_rate
+        type: simple
+        label: less7d_delivery_rate
+        description: >
+          Pre-aggregated <=7d arrive-carrier delivery rate at extract
+          grain.
+        agg: average
+        expr: less7d_delivery_rate
+
+      - name: less8d_delivery_rate
+        type: simple
+        label: less8d_delivery_rate
+        description: >
+          Pre-aggregated <=8d arrive-carrier delivery rate at extract
+          grain.
+        agg: average
+        expr: less8d_delivery_rate
+
+      - name: over8d_delivery_rate
+        type: simple
+        label: over8d_delivery_rate
+        description: >
+          Pre-aggregated >8d arrive-carrier delivery rate at extract
+          grain.
+        agg: average
+        expr: over8d_delivery_rate

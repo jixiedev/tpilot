@@ -1,0 +1,477 @@
+version: 2
+
+models:
+  - name: agg_cb_tc40_captured_gmv_risk_datamart_agg_cb_tc40_captured_gmv_risk_datamart__cb335f00_6be3_55
+    description: >
+      Logical view of risk_datamart.agg_cb_tc40_captured_gmv for Tableau
+      Product Data / CB incident monthly table / Custom SQL Query. Catalog
+      view.sql is select *; this model refs the Hive wrapper at reporting
+      grain and adds Friday-aligned reporting date plus PSP fee / cost
+      expressions for Tableau calculated fields.
+    config:
+      meta:
+        tableau:
+          project: Product Data
+          workbook: CB incident monthly table
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,6df898a9-b873-5d78-3a56-bae638a6f318,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/product_data/cb_incident_monthly_table/agg_cb_tc40_captured_gmv_risk_datamart_agg_cb_tc40_captured_gmv_risk_datamart__cb335f00_6be3_55.json
+          physical_tables:
+            - risk_datamart.agg_cb_tc40_captured_gmv
+          hive_models:
+            - agg_cb_tc40_captured_gmv
+        grain: >
+          One row per Hive cb_tc40_reporting_grain_id (reporting_date ×
+          merchant_account × merchant_account_display × app/shipping/funding/
+          card/payment/client types × risk vendor responses ×
+          transaction_approval_source). Matches catalog select * grain.
+        usage: >
+          Filter/group by reporting_date_day (or friday_reporting_date for
+          week-Friday axis) plus merchant_account_display, card_type_translated,
+          shipping_country, transaction_approval_source, etc. SUM
+          pre-aggregated measures; dollar/count rates are calendar
+          co-occurrence on reporting_date, not lagged cohort CB rates.
+        query_time_group_by:
+          - reporting_date_day
+          - friday_reporting_date
+          - merchant_account
+          - merchant_account_display
+          - app_type_translated
+          - shipping_country
+          - funding_type_translated
+          - card_type_translated
+          - payment_type_translated
+          - client_type_translated
+          - riskified_response
+          - signifyd_response
+          - transaction_approval_source
+        query_time_calcs:
+          - "Merchant Account Grouped — Tableau UI group (null bound_formula); apply at query time"
+          - "Transaction Approval Source (group) — Tableau UI group; Vendor not guaranteed Amount depends on it"
+          - "Prior Month Gross GMV / Prior Month txns — Tableau LOOKUP(...,1); not MetricFlow"
+          - "($) Mastercard Fraud CB Rate / MC CB Rate (GMV|txn) Tableau formulas use Prior Month LOOKUP; bound_formula uses same-period denominators (implemented)"
+          - "Monthly (#) Chargeback Rate / Monthly ($) Fraud Rate — LOOKUP + DATEDIFF(TODAY) table calcs"
+          - "Fraud Program Colors / MC - Monthly Rate Colors / Visa- Monthly Rate Colors — nested table calcs"
+          - "bp contribution / bps contribution (delta) — TOTAL / LOOKUP table calcs"
+          - "Vendor not guaranteed Amount — needs Transaction Approval Source (group)"
+          - "Card Scheme Fee / Chargeback Fee / pre arb fee — row-level rates (columns); SUM metrics are on card_scheme_cost"
+        parity_notes:
+          - "No joins; single ref to agg_cb_tc40_captured_gmv (view.sql select *)."
+          - "reporting_date_day is cast(reporting_date as date); granularity day; agg_time_dimension."
+          - "friday_reporting_date is week-Friday label; granularity week."
+          - "Shipping Country (Forter) shares shipping_country column (same bound_formula)."
+          - "Card Scheme cost bound_formula incorrectly uses merchant_account_display; implemented from formula (fee × num_cb)."
+          - "CONTAINS → LIKE '%…%' for fee CASE expressions."
+          - "MC / Mastercard rate Tableau formulas reference Prior Month LOOKUP; metrics use same-period bound_formula ratios."
+    semantic_model:
+      enabled: true
+      name: agg_cb_tc40_captured_gmv_risk_datamart_agg_cb_tc40_captured_gmv_risk_datamart_cb335f00_6be3_55
+    agg_time_dimension: reporting_date_day
+
+    columns:
+      - name: cb_tc40_reporting_grain_id
+        description: >
+          Surrogate primary key from the Hive wrapper (reporting_date and all
+          dimension columns).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: cb_tc40_product_data_grain
+          description: >
+            One pre-aggregated risk reporting row in this Tableau view.
+
+      - name: reporting_date_day
+        description: >
+          Calendar reporting day cast from varchar yyyy-MM-dd. Default
+          metric time for this view.
+        granularity: day
+        dimension:
+          type: time
+          label: Reporting Date
+
+      - name: reporting_date
+        description: >
+          Raw calendar day string yyyy-MM-dd (same value as reporting_date_day).
+          Tableau / SQL Lab compatibility.
+        dimension:
+          type: categorical
+          label: Reporting Date (string)
+
+      - name: friday_reporting_date
+        description: >
+          Week-Friday label from DATEADD(day,5, DATETRUNC(week,
+          DATEADD(day,-5, reporting_date))). Tableau Friday Reporting Date.
+        granularity: week
+        dimension:
+          type: time
+          label: Friday Reporting Date
+
+      - name: merchant_account
+        description: PSP / processor merchant account identifier.
+        dimension:
+          type: categorical
+          label: Merchant Account
+
+      - name: merchant_account_display
+        description: Human-readable PSP / merchant account grouping.
+        dimension:
+          type: categorical
+          label: Merchant Account Display
+
+      - name: app_type_translated
+        description: App brand / storefront label (UserAppType translation).
+        dimension:
+          type: categorical
+          label: App Type Translated
+
+      - name: shipping_country
+        description: >
+          Shipping destination country code. Also Tableau Shipping Country
+          (Forter) — same bound_formula.
+        dimension:
+          type: categorical
+          label: Shipping Country
+
+      - name: funding_type_translated
+        description: Card funding type label (CardFundingType translation).
+        dimension:
+          type: categorical
+          label: funding_type_translated
+
+      - name: card_type_translated
+        description: Card network / brand label (CreditCardTypes translation).
+        dimension:
+          type: categorical
+          label: Card Type Translated
+
+      - name: payment_type_translated
+        description: Payment method / PSP label (PaymentType translation).
+        dimension:
+          type: categorical
+          label: Payment Type Translated
+
+      - name: client_type_translated
+        description: Client / device channel label.
+        dimension:
+          type: categorical
+          label: Client Type Translated
+
+      - name: riskified_response
+        description: Riskified vendor decision string.
+        dimension:
+          type: categorical
+          label: Riskified Response
+
+      - name: signifyd_response
+        description: Signifyd guarantee disposition string.
+        dimension:
+          type: categorical
+          label: Signifyd Response
+
+      - name: transaction_approval_source
+        description: >
+          Risk approval source (Forter, Riskified, Signifyd, RSO, step-up,
+          or none). Tableau also has a UI group over this field.
+        dimension:
+          type: categorical
+          label: Transaction Approval Source
+
+      - name: gross_gmv
+        description: Captured gross GMV in USD at grain.
+      - name: num_payment_received_txns
+        description: Payment-received transaction count (denominator for count rates).
+      - name: gmv_tc40
+        description: TC40 early fraud warning GMV.
+      - name: num_tc40
+        description: Distinct TC40 transaction count.
+      - name: gmv_tc40_cb_distinct
+        description: Distinct-union GMV of chargeback and/or TC40.
+      - name: num_tc40_cb_distinct
+        description: Distinct TC40∪CB transaction count.
+      - name: gmv_tc40_cbf_distinct
+        description: Fraud subset GMV of TC40∪CB union.
+      - name: num_tc40_cbf_distinct
+        description: Distinct fraud-classified TC40∪CB transaction count.
+      - name: total_gmv_cb
+        description: GMV of chargeback transactions.
+      - name: total_cb_amount
+        description: Chargeback dispute amount in USD.
+      - name: num_cb
+        description: Distinct chargeback transaction count.
+      - name: num_fraud_cb
+        description: Distinct fraud chargeback count.
+      - name: gmv_fraud_cb
+        description: GMV of fraud-flagged chargebacks.
+      - name: fraud_cb_amount
+        description: USD-normalized fraud chargeback dispute amount.
+      - name: num_mastercard_fraud_cb
+        description: Distinct Mastercard fraud chargeback count.
+      - name: gmv_mastercard_fraud_cb
+        description: GMV of Mastercard-fraud-flagged chargebacks.
+      - name: mastercard_fraud_amount
+        description: USD-normalized Mastercard fraud CB dispute amount.
+      - name: wish_eat_cost
+        description: Sum of Wish-borne eat cost.
+      - name: wish_eat_cost_cnt
+        description: Distinct Wish-eat-cost transaction count.
+      - name: card_scheme_fee
+        description: >
+          Per-CB card scheme fee from merchant_account_display (BT→1,
+          adyen→10, else 0). Row-level rate; not summed.
+      - name: chargeback_fee
+        description: >
+          Per-CB chargeback fee (BT US→5, BT→10, adyen→10, stripe→15,
+          else 0). Row-level rate; not summed.
+      - name: pre_arb_fee
+        description: >
+          Per-pre-arb fee (BT US→5, BT→10, else 0). Row-level rate; not
+          summed. Pre-arb count not on this physical table.
+      - name: card_scheme_cost
+        description: card_scheme_fee * num_cb at row grain.
+
+    metrics:
+      - name: gross_gmv
+        type: simple
+        label: Gross Gmv
+        description: Sum of captured gross GMV in USD.
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: num_payment_received_txns
+        type: simple
+        label: Num Payment Received Txns
+        description: Sum of payment-received transaction counts at grain.
+        agg: sum
+        expr: num_payment_received_txns
+        fill_nulls_with: 0
+
+      - name: gmv_tc40
+        type: simple
+        label: Gmv Tc40
+        description: Sum of Visa TC40 early fraud warning GMV.
+        agg: sum
+        expr: gmv_tc40
+        fill_nulls_with: 0
+
+      - name: num_tc40
+        type: simple
+        label: Num Tc40
+        description: Sum of distinct TC40 transaction counts at grain.
+        agg: sum
+        expr: num_tc40
+        fill_nulls_with: 0
+
+      - name: gmv_tc40_cb_distinct
+        type: simple
+        label: gmv_tc40_cb_distinct
+        description: Sum of distinct-union GMV for chargeback and/or TC40.
+        agg: sum
+        expr: gmv_tc40_cb_distinct
+        fill_nulls_with: 0
+
+      - name: num_tc40_cb_distinct
+        type: simple
+        label: num_tc40_cb_distinct
+        description: Sum of distinct TC40∪CB transaction counts at grain.
+        agg: sum
+        expr: num_tc40_cb_distinct
+        fill_nulls_with: 0
+
+      - name: gmv_tc40_cbf_distinct
+        type: simple
+        label: gmv_tc40_cbf_distinct
+        description: Sum of fraud-classified TC40∪CB distinct GMV.
+        agg: sum
+        expr: gmv_tc40_cbf_distinct
+        fill_nulls_with: 0
+
+      - name: num_tc40_cbf_distinct
+        type: simple
+        label: num_tc40_cbf_distinct
+        description: Sum of fraud-classified TC40∪CB distinct transaction counts.
+        agg: sum
+        expr: num_tc40_cbf_distinct
+        fill_nulls_with: 0
+
+      - name: total_gmv_cb
+        type: simple
+        label: Total Gmv Cb
+        description: Sum of chargeback transaction GMV.
+        agg: sum
+        expr: total_gmv_cb
+        fill_nulls_with: 0
+
+      - name: total_cb_amount
+        type: simple
+        label: Total Cb Amount
+        description: Sum of chargeback dispute amounts in USD.
+        agg: sum
+        expr: total_cb_amount
+        fill_nulls_with: 0
+
+      - name: num_cb
+        type: simple
+        label: Num Cb
+        description: Sum of distinct chargeback transaction counts at grain.
+        agg: sum
+        expr: num_cb
+        fill_nulls_with: 0
+
+      - name: num_fraud_cb
+        type: simple
+        label: Num Fraud Cb
+        description: Sum of distinct fraud chargeback counts at grain.
+        agg: sum
+        expr: num_fraud_cb
+        fill_nulls_with: 0
+
+      - name: gmv_fraud_cb
+        type: simple
+        label: Gmv Fraud Cb
+        description: Sum of GMV for fraud-flagged chargebacks.
+        agg: sum
+        expr: gmv_fraud_cb
+        fill_nulls_with: 0
+
+      - name: fraud_cb_amount
+        type: simple
+        label: Fraud Cb Amount
+        description: Sum of USD-normalized fraud chargeback dispute amounts.
+        agg: sum
+        expr: fraud_cb_amount
+        fill_nulls_with: 0
+
+      - name: num_mastercard_fraud_cb
+        type: simple
+        label: Num Mastercard Fraud Cb
+        description: Sum of distinct Mastercard fraud chargeback counts.
+        agg: sum
+        expr: num_mastercard_fraud_cb
+        fill_nulls_with: 0
+
+      - name: gmv_mastercard_fraud_cb
+        type: simple
+        label: Gmv Mastercard Fraud Cb
+        description: Sum of GMV for Mastercard-fraud-flagged chargebacks.
+        agg: sum
+        expr: gmv_mastercard_fraud_cb
+        fill_nulls_with: 0
+
+      - name: mastercard_fraud_amount
+        type: simple
+        label: Mastercard Fraud Amount
+        description: Sum of USD-normalized Mastercard fraud CB dispute amounts.
+        agg: sum
+        expr: mastercard_fraud_amount
+        fill_nulls_with: 0
+
+      - name: wish_eat_cost
+        type: simple
+        label: Wish Eat Cost
+        description: Sum of Wish-borne eat cost.
+        agg: sum
+        expr: wish_eat_cost
+        fill_nulls_with: 0
+
+      - name: wish_eat_cost_cnt
+        type: simple
+        label: Wish Eat Cost Cnt
+        description: Sum of distinct Wish-eat-cost transaction counts.
+        agg: sum
+        expr: wish_eat_cost_cnt
+        fill_nulls_with: 0
+
+      - name: card_scheme_cost
+        type: simple
+        label: Card Scheme cost
+        description: >
+          Sum of card_scheme_fee * num_cb. Tableau Card Scheme Fee × Num Cb.
+        agg: sum
+        expr: card_scheme_cost
+        fill_nulls_with: 0
+
+      - name: chargeback_rate
+        type: ratio
+        label: "(#) Chargeback Rate"
+        description: >
+          SUM(num_cb) / SUM(num_payment_received_txns). Also Tableau MC CB
+          Rate (txn) bound_formula (same-period; formula uses Prior Month
+          LOOKUP). Calendar co-occurrence on reporting_date.
+        numerator: num_cb
+        denominator: num_payment_received_txns
+
+      - name: fraud_chargeback_rate
+        type: ratio
+        label: "(#) Chargeback Rate (fraud)"
+        description: SUM(num_fraud_cb) / SUM(num_payment_received_txns).
+        numerator: num_fraud_cb
+        denominator: num_payment_received_txns
+
+      - name: tc40_rate
+        type: ratio
+        label: "(#) TC40 Rate"
+        description: SUM(num_tc40) / SUM(num_payment_received_txns).
+        numerator: num_tc40
+        denominator: num_payment_received_txns
+
+      - name: tc40_cb_fraud_rate
+        type: ratio
+        label: "(#) TC40+CB Fraud Rate"
+        description: SUM(num_tc40_cbf_distinct) / SUM(num_payment_received_txns).
+        numerator: num_tc40_cbf_distinct
+        denominator: num_payment_received_txns
+
+      - name: tc40_cb_rate
+        type: ratio
+        label: "(#) TC40+CB Rate"
+        description: SUM(num_tc40_cb_distinct) / SUM(num_payment_received_txns).
+        numerator: num_tc40_cb_distinct
+        denominator: num_payment_received_txns
+
+      - name: chargeback_rate_dollar
+        type: ratio
+        label: "($) Chargeback Rate"
+        description: >
+          SUM(total_gmv_cb) / SUM(gross_gmv). Also Tableau MC CB Rate (GMV)
+          bound_formula (same-period; formula uses Prior Month LOOKUP).
+        numerator: total_gmv_cb
+        denominator: gross_gmv
+
+      - name: fraud_chargeback_rate_dollar
+        type: ratio
+        label: "($) Chargeback Rate (fraud)"
+        description: SUM(gmv_fraud_cb) / SUM(gross_gmv).
+        numerator: gmv_fraud_cb
+        denominator: gross_gmv
+
+      - name: mastercard_fraud_cb_rate_dollar
+        type: ratio
+        label: "($) Mastercard Fraud CB Rate"
+        description: >
+          SUM(gmv_mastercard_fraud_cb) / SUM(gross_gmv). Tableau formula uses
+          Prior Month Gross GMV LOOKUP; bound_formula uses same-period gross_gmv.
+        numerator: gmv_mastercard_fraud_cb
+        denominator: gross_gmv
+
+      - name: tc40_rate_dollar
+        type: ratio
+        label: "($) TC40 Rate"
+        description: SUM(gmv_tc40) / SUM(gross_gmv).
+        numerator: gmv_tc40
+        denominator: gross_gmv
+
+      - name: tc40_cb_fraud_rate_dollar
+        type: ratio
+        label: "($) TC40+CB Fraud Rate"
+        description: SUM(gmv_tc40_cbf_distinct) / SUM(gross_gmv).
+        numerator: gmv_tc40_cbf_distinct
+        denominator: gross_gmv
+
+      - name: tc40_cb_rate_dollar
+        type: ratio
+        label: "($) TC40+CB Rate"
+        description: SUM(gmv_tc40_cb_distinct) / SUM(gross_gmv).
+        numerator: gmv_tc40_cb_distinct
+        denominator: gross_gmv

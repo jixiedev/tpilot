@@ -1,0 +1,401 @@
+version: 2
+
+models:
+  - name: daily__6fbf5862_28a6_cc
+    description: >
+      WBR Dashboard - Growth daily funnel / commerce logical view
+      (Growth DS / WBR Dashboard - Growth / Custom SQL Query). Grain is one
+      row per dt × country_code × client, matching the catalog Custom SQL
+      pre-aggregation across core_data.fct_dau_w_bots,
+      core_data.fct_transaction_variations, sweeper.commerce_transactions,
+      and core_data.dim_region_country.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: WBR Dashboard - Growth
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,f58c90b7-1df2-b03a-9580-8f1dfbda4480,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/wbr_dashboard_growth/daily__6fbf5862_28a6_cc.json
+          physical_tables:
+            - core_data.dim_region_country
+            - core_data.fct_dau_w_bots
+            - core_data.fct_transaction_variations
+            - sweeper.commerce_transactions
+          hive_models:
+            - core_data__dim_region_country
+            - fct_dau_w_bots
+            - fct_transaction_variations
+            - commerce_transactions
+        usage: >
+          Group by metric_time__day (dt), client, region, country_name,
+          country_code, subregion, day_year, or day_of_year to match the
+          Custom SQL grain. Tableau "Group" is a parameter-driven pivot
+          over Client / Region / Country Name — apply at query time via
+          group-by on those dimensions (do not materialize). Apply
+          query-time date windows to match Tableau extract:
+          fct_dau_w_bots / fct_transaction_variations dt > '2023-07-17',
+          and guest commerce_transactions dt >= '2025-01-01'. Distinct-
+          based measures (buyer, txns, orders, dau, num_click, num_a2c,
+          dau_guest, …) are exact at dt × country × client; summing
+          across slices is sum-of-slice distincts, not global distinct.
+        query_time_filters:
+          - "fct_dau_w_bots.dt > '2023-07-17'"
+          - "fct_transaction_variations.dt > '2023-07-17'"
+          - "commerce_transactions.dt >= '2025-01-01' (guest CTE)"
+        query_time_group_by:
+          - "Group: parameter Group By in {All, Client, Region, Country} → NULL / client / region / country_name"
+        parity_notes: >
+          Omitted ORDER BY 1,2,3 (presentation-only). Extract date windows
+          left as query-time filters. dim_region_country collapsed via
+          max_by(country_name/region/subregion, dt) per country_code to
+          avoid multi-snapshot fan-out. guest CTE collapsed to one row
+          per transaction_id (max is_guest_checkout) so
+          commerce_transactions header+item rows do not inflate
+          guest_gmv / reg_gmv. Kept is_ltd_product != 'true' as a true
+          view filter. day_year implements Tableau MAKEDATE(2022,
+          MONTH(dt), DAY(dt)) via cast(format(... ) as date).
+          day_of_year implements DATEPART('dayofyear', dt). Feb 29 from
+          a leap-year source may be invalid in non-leap 2022 (same as
+          Tableau MAKEDATE). Ratio measures are type:ratio over additive
+          components. "total gmv" shares the same expression as GMV
+          (sum of gmv).
+    semantic_model:
+      enabled: true
+      name: daily_6fbf5862_28a6_cc
+    agg_time_dimension: dt
+    primary_entity: wbr_growth_daily_country_client
+
+    columns:
+      - name: dt
+        description: >
+          Activity / payment-received calendar day from DAU and commerce
+          paths (cast to date). Day grain; default metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: day_year
+        description: >
+          YoY day-align date: calendar month/day of dt forced into year
+          2022 (Tableau MAKEDATE(2022, MONTH(dt), DAY(dt))). Day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: Day Year
+
+      - name: day_of_year
+        description: >
+          Day-of-year number 1–366 from dt (Tableau DATEPART
+          ('dayofyear', dt)). Not named `day` (MetricFlow reserved).
+        dimension:
+          type: categorical
+          label: Day of Year
+
+      - name: country_code
+        description: ISO-style country code (DAU country_code / shipping_country).
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: country_name
+        description: >
+          coalesce(dim_region_country.country_name, 'NA') after collapse by
+          country_code.
+        dimension:
+          type: categorical
+          label: Country Name
+
+      - name: region
+        description: >
+          coalesce(dim_region_country.region, 'NA') after collapse by
+          country_code.
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: subregion
+        description: >
+          coalesce(dim_region_country.subregion, 'NA') after collapse by
+          country_code.
+        dimension:
+          type: categorical
+          label: Subregion
+
+      - name: client
+        description: >
+          Normalized client bucket (Android / iOS / Web / Mobile-Web / Other)
+          aligned across string DAU client and numeric commerce client codes.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: dau
+        description: >
+          Pre-aggregated COUNT(DISTINCT Registered user_id) at dt ×
+          country × client.
+
+      - name: num_click
+        description: >
+          Pre-aggregated COUNT(DISTINCT Registered user_id with num_clicks > 0).
+
+      - name: num_a2c
+        description: >
+          Pre-aggregated COUNT(DISTINCT Registered user_id with
+          num_a2c_actions > 0).
+
+      - name: dau_guest
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id) for user_type in
+          (Guest, unknown, Unclassified) at dt × country × client.
+
+      - name: num_click_guest
+        description: >
+          Pre-aggregated COUNT(DISTINCT guest/unknown/unclassified user_id
+          with num_clicks > 0).
+
+      - name: num_a2c_guest
+        description: >
+          Pre-aggregated COUNT(DISTINCT guest/unknown/unclassified user_id
+          with num_a2c_actions > 0).
+
+      - name: gmv
+        description: Sum of gmv_variation at dt × country × client.
+
+      - name: revenue
+        description: Sum of raw_revenue_variation at dt × country × client.
+
+      - name: guest_gmv
+        description: >
+          Sum of gmv_variation where commerce_transactions.is_guest_checkout
+          = 'true'.
+
+      - name: reg_gmv
+        description: gmv - guest_gmv (registered GMV) at extract grain.
+
+      - name: buyer
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id) from
+          fct_transaction_variations at dt × country × client.
+
+      - name: txns
+        description: >
+          Pre-aggregated COUNT(DISTINCT transaction_id) at dt × country ×
+          client.
+
+      - name: orders
+        description: >
+          Pre-aggregated COUNT(DISTINCT order_id) at dt × country × client.
+
+      - name: quantity
+        description: Sum of quantity at dt × country × client.
+
+    metrics:
+      # --- additive / count components (catalog measures + ratio helpers) ---
+      - name: dau
+        type: simple
+        label: DAU (Registered)
+        description: >
+          Pre-aggregated distinct Registered DAU. Exact at dt × country ×
+          client; sum-of-slice when rolling up.
+        agg: sum
+        expr: dau
+        fill_nulls_with: 0
+
+      - name: num_click
+        type: simple
+        label: num_click
+        description: >
+          Pre-aggregated distinct Registered clickers. Exact at dt ×
+          country × client; sum-of-slice when rolling up.
+        agg: sum
+        expr: num_click
+        fill_nulls_with: 0
+
+      - name: num_a2c
+        type: simple
+        label: num_a2c
+        description: >
+          Pre-aggregated distinct Registered A2C users. Exact at dt ×
+          country × client; sum-of-slice when rolling up.
+        agg: sum
+        expr: num_a2c
+        fill_nulls_with: 0
+
+      - name: dau_guest
+        type: simple
+        label: DAU (Guest)
+        description: >
+          Pre-aggregated distinct Guest/unknown/Unclassified DAU. Exact at
+          dt × country × client; sum-of-slice when rolling up.
+        agg: sum
+        expr: dau_guest
+        fill_nulls_with: 0
+
+      - name: num_click_guest
+        type: simple
+        label: num_click_guest
+        description: >
+          Pre-aggregated distinct Guest clickers. Exact at dt × country ×
+          client; sum-of-slice when rolling up.
+        agg: sum
+        expr: num_click_guest
+        fill_nulls_with: 0
+
+      - name: num_a2c_guest
+        type: simple
+        label: num_a2c_guest
+        description: >
+          Pre-aggregated distinct Guest A2C users. Exact at dt × country ×
+          client; sum-of-slice when rolling up.
+        agg: sum
+        expr: num_a2c_guest
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of GMV (gmv_variation) at dt × country × client.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: total_gmv
+        type: simple
+        label: total gmv
+        description: >
+          Catalog "total gmv" — same as SUM(gmv) at dt × country × client.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: revenue
+        type: simple
+        label: Revenue
+        description: >
+          Sum of raw_revenue_variation at dt × country × client.
+        agg: sum
+        expr: revenue
+        fill_nulls_with: 0
+
+      - name: guest_gmv
+        type: simple
+        label: guest_gmv
+        description: >
+          Sum of GMV on guest-checkout transactions at dt × country ×
+          client.
+        agg: sum
+        expr: guest_gmv
+        fill_nulls_with: 0
+
+      - name: reg_gmv
+        type: simple
+        label: reg_gmv
+        description: Registered GMV (gmv - guest_gmv) at extract grain.
+        agg: sum
+        expr: reg_gmv
+        fill_nulls_with: 0
+
+      - name: buyer
+        type: simple
+        label: Buyer
+        description: >
+          Pre-aggregated COUNT(DISTINCT user_id). Exact at dt × country ×
+          client; sum-of-slice when rolling up.
+        agg: sum
+        expr: buyer
+        fill_nulls_with: 0
+
+      - name: txns
+        type: simple
+        label: txns
+        description: >
+          Pre-aggregated COUNT(DISTINCT transaction_id). Exact at dt ×
+          country × client; sum-of-slice when rolling up.
+        agg: sum
+        expr: txns
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: >
+          Pre-aggregated COUNT(DISTINCT order_id). Exact at dt × country ×
+          client; sum-of-slice when rolling up.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: Sum of units; AIV denominator.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      # --- ratio metrics matching catalog measures ---
+      - name: a2c_to_buyer_rate
+        type: ratio
+        label: A2C to Buyer Rate
+        description: SUM(buyer) / SUM(num_a2c).
+        numerator: buyer
+        denominator: num_a2c
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: SUM(gmv) / SUM(quantity).
+        numerator: gmv
+        denominator: quantity
+
+      - name: aov
+        type: ratio
+        label: AOV
+        description: SUM(gmv) / SUM(orders).
+        numerator: gmv
+        denominator: orders
+
+      - name: atv
+        type: ratio
+        label: ATV
+        description: SUM(gmv) / SUM(txns).
+        numerator: gmv
+        denominator: txns
+
+      - name: cvr
+        type: ratio
+        label: CVR
+        description: SUM(buyer) / SUM(dau).
+        numerator: buyer
+        denominator: dau
+
+      - name: click_to_a2c_rate
+        type: ratio
+        label: Click to A2C Rate
+        description: SUM(num_a2c) / SUM(num_click).
+        numerator: num_a2c
+        denominator: num_click
+
+      - name: dau_to_click_rate
+        type: ratio
+        label: DAU to Click Rate
+        description: SUM(num_click) / SUM(dau).
+        numerator: num_click
+        denominator: dau
+
+      - name: gmv_per_user
+        type: ratio
+        label: GMV per user
+        description: SUM(gmv) / SUM(dau).
+        numerator: gmv
+        denominator: dau
+
+      - name: take_rate
+        type: ratio
+        label: Take Rate
+        description: SUM(revenue) / SUM(gmv).
+        numerator: revenue
+        denominator: gmv

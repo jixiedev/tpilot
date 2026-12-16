@@ -1,0 +1,286 @@
+version: 2
+
+models:
+  - name: mid_uploadings_and_sale__c4afa742_0d73_9a
+    description: >
+      Mid uploadings and sale Custom SQL for Tableau Supply Data / KA
+      Dashboard. Logical view over supply.ka_list2022 (KA roster),
+      supply.daily_commerce_merchant_metrics, supply.merchant_mqs_logging,
+      supply.ka_bucket, supply.merchant_quality_score_log (stable Saturday
+      WSS-tier filter), supply.super_bd_weekly_data_report, and
+      supply.active_listings. Grain is one row per week_sat × company_name ×
+      bd_rep × mid_cnt × wss_tier — matching catalog view.sql.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: KA Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,7c569411-8be3-ccf6-ce37-3a835f01b5d1,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/ka_dashboard/mid_uploadings_and_sale__c4afa742_0d73_9a.json
+          physical_tables:
+            - supply.active_listings
+            - supply.daily_commerce_merchant_metrics
+            - supply.ka_bucket
+            - supply.ka_list2022
+            - supply.merchant_mqs_logging
+            - supply.merchant_quality_score_log
+            - supply.super_bd_weekly_data_report
+          hive_models:
+            - active_listings
+            - daily_commerce_merchant_metrics
+            - ka_bucket
+            - ka_list2022
+            - merchant_mqs_logging
+            - merchant_quality_score_log
+            - super_bd_weekly_data_report
+        grain: >
+          One row per (week_sat, company_name, bd_rep, mid_cnt, wss_tier)
+          after INNER JOIN to merchants with a single distinct Saturday
+          wss_tier over the MQS-log window. Measures are pre-aggregated at
+          that extract grain (including per_mid_spend and listings_with_pb
+          × 7).
+        usage: >
+          Group by metric_time__week (week_sat) plus bd_rep, company_name,
+          wss_tier as needed. KA is an alternate Tableau label for bd_rep
+          (same column). mid_cnt is the KA company MID count from ka_bucket
+          (use max when rolling up). per_mid_spend / pb spend per mid are
+          pre-aggregated rates — prefer querying at extract grain.
+          new_uploading_sale and pid_with_pb are ratio metrics.
+        query_time_filters: []
+        query_time_group_by:
+          - week_sat
+          - bd_rep
+          - company_name
+          - wss_tier
+        parity_notes:
+          - >
+            Preserved view.sql rolling windows on daily commerce
+            (dt in [week_trunc-28d, week_trunc-1d]) and MQS-log Saturdays
+            (datestr in [week_trunc-23d, week_trunc-2d], day_of_week=6);
+            they define bb membership and extract lookback — not left as
+            query-time.
+          - >
+            week_sat cast to date (Custom SQL used varchar) for MetricFlow;
+            joins use week_end_date on Super BD / active_listings (Custom
+            SQL compared varchar week_sat to week_end_dt).
+          - >
+            Roster is supply.ka_list2022 with bd_rep is not null (not a
+            BD-rep IN-list over wish.dim_all_merchants).
+          - >
+            listings_with_pb = sum(super_bd.listings_with_pb) * 7, matching
+            view.sql.
+          - >
+            per_mid_spend =
+            sum(pb_spend) / count(distinct merchant_id where pb_spend > 0)
+            at extract grain; pb spend per mid is AVG(per_mid_spend).
+            nullif(…, 0) guards divide-by-zero (Custom SQL did not).
+          - >
+            WHERE on joined dt/datestr after LEFT JOIN matches Custom SQL
+            (effectively requires a matching fact row in-window).
+          - >
+            KA field (role null) maps to bd_rep — no separate dimension.
+    semantic_model:
+      enabled: true
+      name: mid_uploadings_and_sale_c4afa742_0d73_9a
+    agg_time_dimension: week_sat
+
+    columns:
+      - name: mid_uploadings_and_sale_row_id
+        description: >
+          Surrogate primary key:
+          week_sat|company_name|bd_rep|mid_cnt|wss_tier.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: mid_uploadings_and_sale_row
+          description: >
+            One KA Dashboard mid-uploadings extract row at week × company ×
+            BD rep × MID count × WSS tier.
+
+      - name: week_sat
+        description: >
+          Super BD week-ending Saturday —
+          date_add('day', 5, date_trunc('week', commerce dt)). Default
+          metric time. True grain is week (one Saturday label per week).
+        granularity: week
+        dimension:
+          type: time
+          label: week_sat
+
+      - name: company_name
+        description: >
+          KA company name from supply.ka_list2022. Join key to ka_bucket.
+        dimension:
+          type: categorical
+          label: company_name
+
+      - name: bd_rep
+        description: >
+          BD representative from supply.ka_list2022. Tableau also labels
+          this field KA.
+        dimension:
+          type: categorical
+          label: bd_rep
+
+      - name: wss_tier
+        description: >
+          Wish Seller Standard tier from merchant_mqs_logging on the
+          commerce day (not coalesced in CTE a; bb filter uses Unassessed
+          for nulls on the MQS-log path).
+        dimension:
+          type: categorical
+          label: wss_tier
+
+      - name: mid_cnt
+        description: >
+          KA company MID count from supply.ka_bucket.mid. Group key in
+          view.sql; constant per company_name.
+
+      - name: per_mid_spend
+        description: >
+          Pre-aggregated ProductBoost spend per MID with spend —
+          sum(pb_spend) / count(distinct merchant_id where pb_spend > 0)
+          at extract grain.
+
+      - name: gmv
+        description: Sum of daily commerce GMV rolled to week_sat × group keys.
+
+      - name: num_orders_m
+        description: Sum of daily commerce merchant order counts.
+
+      - name: mpressions
+        description: Sum of daily commerce impressions (view alias mpressions).
+
+      - name: pb_spend
+        description: Sum of daily ProductBoost spend (daily_commerce.spend).
+
+      - name: monthly_new_uploaded_listings
+        description: >
+          Sum of Super BD weekly monthly_new_uploaded_listings joined on
+          merchant_id × week_sat.
+
+      - name: monthly_new_uploaded_listings_with_sales
+        description: >
+          Sum of Super BD weekly monthly_new_uploaded_listings_with_sales.
+
+      - name: listings_with_pb
+        description: >
+          sum(super_bd.listings_with_pb) * 7 at extract grain (view.sql).
+
+      - name: active_listings
+        description: >
+          Sum of supply.active_listings.active_listings joined on
+          merchant_id × week_sat.
+
+    metrics:
+      - name: active_listings
+        type: simple
+        label: active_listings
+        description: Sum of pre-aggregated active_listings at extract grain.
+        agg: sum
+        expr: active_listings
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: Sum of pre-aggregated GMV at extract grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: listings_with_pb
+        type: simple
+        label: listings_with_pb
+        description: >
+          Sum of listings_with_pb (already × 7 in the view SQL) at extract
+          grain.
+        agg: sum
+        expr: listings_with_pb
+        fill_nulls_with: 0
+
+      - name: mid_cnt
+        type: simple
+        label: mid_cnt
+        description: >
+          KA company MID count (ka_bucket.mid). Max across rows — not
+          additive across merchants within a company.
+        agg: max
+        expr: mid_cnt
+
+      - name: monthly_new_uploaded_listings
+        type: simple
+        label: monthly_new_uploaded_listings
+        description: Sum of monthly_new_uploaded_listings at extract grain.
+        agg: sum
+        expr: monthly_new_uploaded_listings
+        fill_nulls_with: 0
+
+      - name: monthly_new_uploaded_listings_with_sales
+        type: simple
+        label: monthly_new_uploaded_listings_with_sales
+        description: >
+          Sum of monthly_new_uploaded_listings_with_sales at extract grain.
+        agg: sum
+        expr: monthly_new_uploaded_listings_with_sales
+        fill_nulls_with: 0
+
+      - name: mpressions
+        type: simple
+        label: mpressions
+        description: Sum of impressions (mpressions) at extract grain.
+        agg: sum
+        expr: mpressions
+        fill_nulls_with: 0
+
+      - name: new_uploading_sale
+        type: ratio
+        label: new_uploading_sale
+        description: >
+          SUM(monthly_new_uploaded_listings_with_sales) /
+          SUM(monthly_new_uploaded_listings).
+        numerator: monthly_new_uploaded_listings_with_sales
+        denominator: monthly_new_uploaded_listings
+
+      - name: num_orders_m
+        type: simple
+        label: num_orders_m
+        description: Sum of num_orders_m at extract grain.
+        agg: sum
+        expr: num_orders_m
+        fill_nulls_with: 0
+
+      - name: pb_spend
+        type: simple
+        label: pb_spend
+        description: Sum of ProductBoost spend at extract grain.
+        agg: sum
+        expr: pb_spend
+        fill_nulls_with: 0
+
+      - name: per_mid_spend
+        type: simple
+        label: per_mid_spend
+        description: >
+          Pre-aggregated pb spend per MID with spend. Valid at extract
+          grain; averaging across slices is approximate.
+        agg: average
+        expr: per_mid_spend
+
+      - name: pb_spend_per_mid
+        type: simple
+        label: pb spend per mid
+        description: >
+          AVG(per_mid_spend) — Tableau calculated measure over the
+          pre-aggregated per_mid_spend column.
+        agg: average
+        expr: per_mid_spend
+
+      - name: pid_with_pb
+        type: ratio
+        label: pid with pb
+        description: SUM(listings_with_pb) / SUM(active_listings).
+        numerator: listings_with_pb
+        denominator: active_listings

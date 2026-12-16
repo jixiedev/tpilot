@@ -1,0 +1,381 @@
+version: 2
+
+models:
+  - name: finance_monthly_profits__1y__94ac1e4c_3560_75
+    description: >
+      Finance monthly profits (1y) Custom SQL for Tableau Logistics /
+      Logistics Finance Dashboard New. Logical view over
+      wishpost.finance_monthly_profits_1y filtered to the latest
+      snapshot partition (dt in max(dt)). Grain is one row per
+      (date_type, date_value, delivery_program, country, region,
+      is_124). Amounts follow upstream (documented USD); Tableau
+      Currency / Exchange Rate conversion is query-time only.
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: Logistics Finance Dashboard New
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,3a2e0695-e7c9-eb50-aa8e-a98892c59cba,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/logistics_finance_dashboard_new/finance_monthly_profits__1y__94ac1e4c_3560_75.json
+          physical_tables:
+            - wishpost.finance_monthly_profits_1y
+          hive_models:
+            - finance_monthly_profits_1y
+        grain: >
+          One row per (date_type, date_value, delivery_program, country,
+          region, is_124) in the latest dt partition of
+          finance_monthly_profits_1y. Each Hive partition is a full
+          rolling ~1-year snapshot; max(dt) avoids double-counting
+          across partitions. date_type has sales_date and
+          purchase_date perspectives for the same orders — unfiltered
+          sums count twice.
+        usage: >
+          Group by business_date (metric_time), date_type,
+          delivery_program, country, region, and/or is_124. Filter
+          business_date for the workbook date range. Prefer filtering
+          or grouping date_type for single-perspective P&L. Currency
+          CNY/USD and Exchange Rate are Tableau parameters — apply at
+          query time (see query_time_parameters). Chart Type, Date
+          Rollup, and Profits Dimension are parameter switches — pick
+          the matching group-by at query time.
+        query_time_filters: []
+        query_time_group_by:
+          - business_date
+          - date_type
+          - delivery_program
+          - country
+          - region
+          - is_124
+          - dt
+        query_time_parameters:
+          - name: Chart Type
+            tableau: "[Chart Type]"
+            note: >
+              Workbook chart-mode parameter. Do not materialize; choose
+              measures / views at query time.
+          - name: Date Rollup
+            tableau: "DATE(CASE [Date Rollup] WHEN 'Day' then [Date Value] WHEN 'Week' then DATETRUNC('week', [Date Value]) WHEN 'Month' then DATETRUNC('month',[Date Value]) END)"
+            note: >
+              Query metric_time at day / week / month grain on
+              business_date instead of materializing Date.
+          - name: Dimensions (Delivery Program / Country)
+            tableau: "if [Dimensions ...] = 'All' then 'All' ELSEIF ... Delivery Program / Country / Is_124 / Region"
+            note: >
+              Parameterized pivot (Profits Dimension). Do not
+              materialize; group by delivery_program, country, is_124,
+              region, or omit group-by for 'All' at query time.
+          - name: Currency
+            tableau: "if [Currency] = 'CNY' then amount ELSEIF [Currency] = 'USD' THEN ROUND(amount / [Exchange Rate],2) END"
+            note: >
+              Applies to Sales/Purchase Amount with currency and
+              downstream ratios that use those fields. CNY → raw
+              amount; USD → divide by Exchange Rate. Hive docs state
+              amounts are USD — Tableau treats the CNY branch as the
+              raw column (parity gap vs Hive wrapper docs).
+          - name: Exchange Rate
+            tableau: "[Exchange Rate]"
+            note: >
+              Tableau parameter used only when Currency = USD. Not in
+              view.sql or physical table.
+        parity_notes:
+          - >
+            Preserved view.sql snapshot filter dt in (select max(dt)
+            ...). Required: each partition is a full rolling 1y P&L;
+            omitting it double-counts.
+          - >
+            Listed physical columns explicitly (no SELECT *); added
+            business_date = cast(date_value as date) for MetricFlow
+            time (Date Range / Date backbone).
+          - >
+            Combined Ratio / PnL/Post-combined Parcel / Post-combined
+            Parcel Volume string prefixes ('Combine Ratio: ', etc.) are
+            Tableau display formatting — metrics are numeric only.
+          - >
+            Bound_formula Cost/Pre-combined Parcel and Margin use raw
+            purchase_amount / sales_amount (not currency-converted).
+            Currency conversion stays query-time.
+          - >
+            date_type dual perspective: sales_date and purchase_date
+            cover the same orders; Combined Ratio and post-combined
+            measures filter date_type = 'purchase_date' to match
+            catalog CASE logic.
+          - >
+            After max(dt), dt is constant across rows; business_date
+            (from date_value) is the analytical time.
+          - >
+            No joins — single Hive ref. Grain matches Hive wrapper
+            grain within the latest partition.
+    semantic_model:
+      enabled: true
+      name: finance_monthly_profits_1y_94ac1e4c_3560_75
+    agg_time_dimension: business_date
+    primary_entity: finance_monthly_profits_1y_row
+
+    columns:
+      - name: dt
+        description: >
+          Snapshot / Hive partition date. After the max(dt) filter this
+          is constant — the as-of snapshot date, not business
+          recognition.
+        is_partition: true
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+
+      - name: date_value
+        description: >
+          Business date raw varchar (YYYY-MM-DD). Meaning follows
+          date_type (sale date or purchase date). Prefer business_date
+          for time analytics.
+        dimension:
+          type: categorical
+          label: Date Value
+
+      - name: business_date
+        description: >
+          Cast of date_value to date. Default metric time and Tableau
+          Date Range / Date backbone (day grain; week/month via
+          metric_time rollup).
+        granularity: day
+        dimension:
+          type: time
+          label: Date Range
+
+      - name: date_type
+        description: >
+          Recognition perspective — 'sales_date' or 'purchase_date'.
+          Unfiltered sums of amounts count each order twice.
+        dimension:
+          type: categorical
+          label: Date Type
+
+      - name: delivery_program
+        description: >
+          Delivery program — Dropship, FBW, EPC, A+, Fusion, Smart.
+        dimension:
+          type: categorical
+          label: Delivery Program
+
+      - name: country
+        description: >
+          ISO 3166-1 alpha-2 destination country code.
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: region
+        description: >
+          Geographic region — EU, AM, AP, Other.
+        dimension:
+          type: categorical
+          label: Region
+
+      - name: is_124
+        description: >
+          124-channel flag — '124' or 'non-124'.
+        dimension:
+          type: categorical
+          label: Is_124
+
+      - name: sales_amount
+        description: >
+          Sales revenue for the cell (logistics_fee + overtime_fine +
+          sensitive_fee + other_fees). Catalog Sales Amount.
+
+      - name: purchase_amount
+        description: >
+          Purchase cost for the cell. Catalog Purchase Amount.
+
+      - name: pre_tracking_id_cnt
+        description: >
+          Pre-combination parcel (tracking ID) count. Catalog Pre
+          Tracking Id Cnt.
+
+      - name: post_tracking_id_cnt
+        description: >
+          Post-combination parcel count. Catalog Post Tracking Id Cnt.
+
+      - name: time
+        description: >
+          Unix epoch seconds when the record was created (ETL write).
+          Catalog role=measure. Not business event time.
+
+    metrics:
+      - name: sales_amount
+        type: simple
+        label: Sales Amount
+        description: >
+          Sum of sales_amount — catalog Sales Amount (raw; Currency
+          conversion is query-time).
+        agg: sum
+        expr: sales_amount
+        fill_nulls_with: 0
+
+      - name: purchase_amount
+        type: simple
+        label: Purchase Amount
+        description: >
+          Sum of purchase_amount — catalog Purchase Amount (raw;
+          Currency conversion is query-time).
+        agg: sum
+        expr: purchase_amount
+        fill_nulls_with: 0
+
+      - name: pre_tracking_id_cnt
+        type: simple
+        label: Pre Tracking Id Cnt
+        description: >
+          Sum of pre_tracking_id_cnt — catalog Pre Tracking Id Cnt.
+        agg: sum
+        expr: pre_tracking_id_cnt
+        fill_nulls_with: 0
+
+      - name: post_tracking_id_cnt
+        type: simple
+        label: Post Tracking Id Cnt
+        description: >
+          Sum of post_tracking_id_cnt — catalog Post Tracking Id Cnt.
+        agg: sum
+        expr: post_tracking_id_cnt
+        fill_nulls_with: 0
+
+      - name: profits
+        type: simple
+        label: Profits
+        description: >
+          Sum of (sales_amount - purchase_amount) — catalog Profits.
+        agg: sum
+        expr: sales_amount - purchase_amount
+        fill_nulls_with: 0
+
+      - name: margin
+        type: ratio
+        label: Margin
+        description: >
+          (sum(sales_amount) - sum(purchase_amount)) / sum(sales_amount)
+          — catalog Margin via profits / sales_amount.
+        numerator: profits
+        denominator: sales_amount
+
+      - name: cost_pre_combined_parcel
+        type: ratio
+        label: Cost/Pre-combined Parcel
+        description: >
+          sum(purchase_amount) / sum(pre_tracking_id_cnt) — catalog
+          Cost/Pre-combined Parcel (bound_formula uses raw amounts).
+        numerator: purchase_amount
+        denominator: pre_tracking_id_cnt
+
+      - name: revenue_pre_combined_parcel
+        type: ratio
+        label: Revenue/Pre-combined Parcel
+        description: >
+          sum(sales_amount) / sum(pre_tracking_id_cnt) — catalog
+          Revenue/Pre-combined Parcel.
+        numerator: sales_amount
+        denominator: pre_tracking_id_cnt
+
+      - name: pnl_pre_combined_parcel
+        type: ratio
+        label: PnL/Pre-combined Parcel
+        description: >
+          sum(sales_amount - purchase_amount) / sum(pre_tracking_id_cnt)
+          — catalog PnL/Pre-combined Parcel.
+        numerator: profits
+        denominator: pre_tracking_id_cnt
+
+      - name: sales_amount_on_purchase_date
+        type: simple
+        label: Sales Amount (purchase_date)
+        description: >
+          Sum of sales_amount restricted to date_type =
+          'purchase_date'. Supporting metric for post-combined PnL.
+        agg: sum
+        expr: sales_amount
+        fill_nulls_with: 0
+        filter: "{{ Dimension('finance_monthly_profits_1y_row__date_type') }} = 'purchase_date'"
+
+      - name: purchase_amount_on_purchase_date
+        type: simple
+        label: Purchase Amount (purchase_date)
+        description: >
+          Sum of purchase_amount restricted to date_type =
+          'purchase_date'. Supporting metric for post-combined PnL.
+        agg: sum
+        expr: purchase_amount
+        fill_nulls_with: 0
+        filter: "{{ Dimension('finance_monthly_profits_1y_row__date_type') }} = 'purchase_date'"
+
+      - name: profits_on_purchase_date
+        type: simple
+        label: Profits (purchase_date)
+        description: >
+          Sum of (sales_amount - purchase_amount) restricted to
+          date_type = 'purchase_date'.
+        agg: sum
+        expr: sales_amount - purchase_amount
+        fill_nulls_with: 0
+        filter: "{{ Dimension('finance_monthly_profits_1y_row__date_type') }} = 'purchase_date'"
+
+      - name: pre_tracking_id_cnt_on_purchase_date
+        type: simple
+        label: Pre Tracking Id Cnt (purchase_date)
+        description: >
+          Sum of pre_tracking_id_cnt restricted to date_type =
+          'purchase_date'. Numerator for Combined Ratio.
+        agg: sum
+        expr: pre_tracking_id_cnt
+        fill_nulls_with: 0
+        filter: "{{ Dimension('finance_monthly_profits_1y_row__date_type') }} = 'purchase_date'"
+
+      - name: post_combined_parcel_volume
+        type: simple
+        label: Post-combined Parcel Volume
+        description: >
+          Sum of post_tracking_id_cnt where date_type =
+          'purchase_date' — catalog Post-combined Parcel Volume
+          (numeric; Tableau prepends display text).
+        agg: sum
+        expr: post_tracking_id_cnt
+        fill_nulls_with: 0
+        filter: "{{ Dimension('finance_monthly_profits_1y_row__date_type') }} = 'purchase_date'"
+
+      - name: combined_ratio
+        type: ratio
+        label: Combined Ratio
+        description: >
+          sum(pre_tracking_id_cnt) / sum(post_tracking_id_cnt) on
+          date_type = 'purchase_date' — catalog Combined Ratio
+          (numeric; Tableau prepends 'Combine Ratio: ').
+        numerator: pre_tracking_id_cnt_on_purchase_date
+        denominator: post_combined_parcel_volume
+
+      - name: pnl_post_combined_parcel
+        type: ratio
+        label: PnL/Post-combined Parcel
+        description: >
+          (sum(sales) - sum(purchase)) / sum(post_tracking_id_cnt) on
+          date_type = 'purchase_date' — catalog PnL/Post-combined
+          Parcel (numeric; Tableau prepends display text).
+        numerator: profits_on_purchase_date
+        denominator: post_combined_parcel_volume
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: >
+          Row count at query grain — catalog Number of Records (bound
+          formula 1).
+        agg: sum
+        expr: "1"
+
+      - name: time
+        type: simple
+        label: time
+        description: >
+          Sum of record-create unix time — catalog measure role on the
+          time column (audit / lag use; prefer filtering not summing).
+        agg: sum
+        expr: time

@@ -1,0 +1,366 @@
+version: 2
+
+models:
+  - name: merchant_info__424b3c9f_a215_3b
+    description: >
+      Growth DS / Category Management / Custom SQL Query (merchant_info) logical
+      view. UNION ALL of overall / category / L1 / L2 merchant-count funnel rows
+      (impressions ∩ sales ∩ listings) at week × merchant geo × taxonomy grain.
+      Pre-aggregated COUNT(DISTINCT merchant_id) measures from sibling Hive
+      weekly_category_merchant_w_* tables; summing across taxonomy levels
+      double-counts multi-category merchants.
+    config:
+      meta:
+        tableau:
+          project: Growth DS
+          workbook: Category Management
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,d519c0c5-b003-6b5c-3bc7-b7dca8e4283c,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/growth_ds/category_management/merchant_info__424b3c9f_a215_3b.json
+          physical_tables:
+            - bi.weekly_category_merchant_w_impression_category
+            - bi.weekly_category_merchant_w_impression_l1
+            - bi.weekly_category_merchant_w_impression_l2
+            - bi.weekly_category_merchant_w_impression_overall
+            - bi.weekly_category_merchant_w_listings_1
+            - bi.weekly_category_merchant_w_listings_2
+            - bi.weekly_category_merchant_w_listings_category
+            - bi.weekly_category_merchant_w_listings_overall
+            - bi.weekly_category_merchant_w_sales_category
+            - bi.weekly_category_merchant_w_sales_l1
+            - bi.weekly_category_merchant_w_sales_l2
+            - bi.weekly_category_merchant_w_sales_overall
+          hive_models:
+            - weekly_category_merchant_w_impression_category
+            - weekly_category_merchant_w_impression_l1
+            - weekly_category_merchant_w_impression_l2
+            - weekly_category_merchant_w_impression_overall
+            - weekly_category_merchant_w_listings_1
+            - weekly_category_merchant_w_listings_2
+            - weekly_category_merchant_w_listings_category
+            - weekly_category_merchant_w_listings_overall
+            - weekly_category_merchant_w_sales_category
+            - weekly_category_merchant_w_sales_l1
+            - weekly_category_merchant_w_sales_l2
+            - weekly_category_merchant_w_sales_overall
+        usage: >
+          Group by metric_time__week (week_start), merchant_region,
+          merchant_country, and optionally category / l1_name / l2_name.
+          Rows from all four taxonomy levels coexist — use the level-filtered
+          metrics (merchant_with_*_overall/category/l1/l2) or filter on null
+          patterns to isolate a level. Do not SUM category/L1/L2 rows for
+          platform-wide unique merchant totals (use overall-level metrics).
+          Apply the Tableau extract window at query time:
+          week_start >= date '2023-02-13'.
+        query_time_filters:
+          - "week_start >= date '2023-02-13' (Tableau extract window; omitted from view SQL)"
+        query_time_group_by:
+          - week_start
+          - merchant_region
+          - merchant_country
+          - category
+          - l1_name
+          - l2_name
+        query_time_parameters:
+          - name: Listings Level
+            values: [Overall, All, Category, L1, L2]
+            affects:
+              - Calculation1 (query-time dimension: pick category / l1_name / l2_name / NULL)
+              - Level Selector (sales by level)
+              - Level Selector (copy) (impressions by level)
+              - Level Selector (copy 2) (listings by level)
+            note: >
+              Not materialized. Use the corresponding merchant_with_*_overall /
+              category / l1 / l2 metrics (or filter null patterns) instead of
+              the Tableau parameter switch.
+        parity_notes:
+          - "Omitted date(week) >= date '2023-02-13' extract lookback as query-time on all source CTEs."
+          - "Renamed week → week_start (cast to date); MetricFlow reserves week. Label remains week."
+          - "COALESCE replaces view.sql CASE WHEN null-pick for FOJ keys (equivalent)."
+          - "Preserved cat_final WHERE a.category IS NOT NULL, l1_final WHERE a.l1_name IS NOT NULL, l2_final WHERE a.l2_name IS NOT NULL (drops listings-only FOJ orphans at those levels)."
+          - "L1 listings join keys are week + merchant geo + l1_name only (listings_1 has no category)."
+          - "L2 listings join keys are week + merchant geo + l2_name only (listings_2 has no category/l1)."
+          - "Merchant with Listings L1 bound_formula does not require l2_name IS NULL (includes L2 rows when both category and l1_name are set)."
+          - "Merchant with Sales Overall bound_formula checks only category IS NULL (not l1/l2)."
+          - "Activity clocks differ across impression (feed∩impression), sales (transaction dt), and listings (feed) siblings; view joins on shared week label only."
+          - "Calculation1 and Level Selector* depend on Tableau parameter [Listings Level] — documented as query-time, not columns/metrics."
+    semantic_model:
+      enabled: true
+      name: merchant_info_424b3c9f_a215_3b
+    agg_time_dimension: week_start
+
+    columns:
+      - name: merchant_info_row_id
+        description: >
+          Surrogate primary key:
+          week_start|merchant_region|merchant_country|category|l1_name|l2_name.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: merchant_info_row
+          description: >
+            One merchant-funnel rollup row at a single taxonomy level within
+            the UNION ALL (overall / category / L1 / L2).
+
+      - name: week_start
+        description: >
+          Activity week-start Monday (source week cast to date). True grain is
+          week. Shared week label across impression / sales / listings siblings
+          (clocks differ upstream). Catalog field week; renamed because
+          MetricFlow reserves week.
+        granularity: week
+        dimension:
+          type: time
+          label: week
+
+      - name: merchant_region
+        description: >
+          Merchant marketing region code (APAC, LATAM, MEA, NWE, SEE, USCAN).
+        dimension:
+          type: categorical
+          label: merchant_region
+
+      - name: merchant_country
+        description: Merchant country display name from bi.merchant_co_bd_mapping.
+        dimension:
+          type: categorical
+          label: merchant_country
+
+      - name: category
+        description: >
+          BI macro category (Fashion, Home, Hobbies, Electronics,
+          Beauty & Health, or empty). NULL on overall-level rows.
+        dimension:
+          type: categorical
+          label: category
+
+      - name: l1_name
+        description: >
+          Taxonomy L1 display name. NULL on overall and category-level rows.
+        dimension:
+          type: categorical
+          label: l1_name
+
+      - name: l2_name
+        description: >
+          Taxonomy L2 display name. NULL on overall / category / L1-level rows.
+        dimension:
+          type: categorical
+          label: l2_name
+
+      - name: imp_merchants_w_impressions
+        description: >
+          Pre-aggregated distinct merchants with feed-active products and
+          positive impressions at the row's taxonomy grain (aliased from
+          merchants_w_impressions on impression siblings).
+
+      - name: merchants_w_sales
+        description: >
+          Pre-aggregated distinct merchants with at least one transaction
+          variation sale at the row's taxonomy grain.
+
+      - name: merchants_w_listings
+        description: >
+          Pre-aggregated distinct merchants with at least one feed-active
+          listing at the row's taxonomy grain.
+
+    metrics:
+      - name: imp_merchants_w_impressions
+        type: simple
+        label: imp_merchants_w_impressions
+        description: >
+          Sum of pre-aggregated merchants-with-impressions across selected
+          rows. Exact at row grain; summing across category/L1/L2
+          double-counts.
+        agg: sum
+        expr: imp_merchants_w_impressions
+        fill_nulls_with: 0
+
+      - name: merchants_w_sales
+        type: simple
+        label: merchants_w_sales
+        description: >
+          Sum of pre-aggregated merchants-with-sales across selected rows.
+          Exact at row grain; summing across category/L1/L2 double-counts.
+        agg: sum
+        expr: merchants_w_sales
+        fill_nulls_with: 0
+
+      - name: merchants_w_listings
+        type: simple
+        label: merchants_w_listings
+        description: >
+          Sum of pre-aggregated merchants-with-listings across selected rows.
+          Exact at row grain; summing across category/L1/L2 double-counts.
+        agg: sum
+        expr: merchants_w_listings
+        fill_nulls_with: 0
+
+      - name: merchant_with_impressions_overall
+        type: simple
+        label: Merchant with Impressions Overall
+        description: >
+          SUM(imp_merchants_w_impressions) where category, l1_name, and
+          l2_name are all NULL (overall-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is null and l1_name is null and l2_name is null
+            then imp_merchants_w_impressions
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_impressions_category
+        type: simple
+        label: Merchant with Impressions Category
+        description: >
+          SUM(imp_merchants_w_impressions) where category is set and l1/l2
+          are NULL (category-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is null and l2_name is null
+            then imp_merchants_w_impressions
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_impressions_l1
+        type: simple
+        label: Merchant with Impressions L1
+        description: >
+          SUM(imp_merchants_w_impressions) where category and l1_name are set
+          and l2_name is NULL (L1-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null and l2_name is null
+            then imp_merchants_w_impressions
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_impressions_l2
+        type: simple
+        label: Merchant with Impressions L2
+        description: >
+          SUM(imp_merchants_w_impressions) where category, l1_name, and
+          l2_name are all set (L2-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null and l2_name is not null
+            then imp_merchants_w_impressions
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_listings_overall
+        type: simple
+        label: "Merchant with Listings Overall "
+        description: >
+          SUM(merchants_w_listings) where category, l1_name, and l2_name are
+          all NULL (overall-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is null and l1_name is null and l2_name is null
+            then merchants_w_listings
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_listings_category
+        type: simple
+        label: "Merchant with Listings Category "
+        description: >
+          SUM(merchants_w_listings) where category is set and l1/l2 are NULL
+          (category-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is null and l2_name is null
+            then merchants_w_listings
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_listings_l1
+        type: simple
+        label: "Merchant with Listings  L1"
+        description: >
+          SUM(merchants_w_listings) where category and l1_name are set
+          (bound_formula does not require l2_name IS NULL — includes L2 rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null
+            then merchants_w_listings
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_listings_l2
+        type: simple
+        label: Merchant with Listings L2
+        description: >
+          SUM(merchants_w_listings) where category, l1_name, and l2_name are
+          all set (L2-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null and l2_name is not null
+            then merchants_w_listings
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_sales_overall
+        type: simple
+        label: Merchant with Sales Overall
+        description: >
+          SUM(merchants_w_sales) where category IS NULL (bound_formula checks
+          only category; overall rows also have null l1/l2).
+        agg: sum
+        expr: >
+          case
+            when category is null
+            then merchants_w_sales
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_sales_category
+        type: simple
+        label: Merchant with Sales Category
+        description: >
+          SUM(merchants_w_sales) where category is set and l1/l2 are NULL
+          (category-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is null and l2_name is null
+            then merchants_w_sales
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_sales_l1
+        type: simple
+        label: Merchant with Sales L1
+        description: >
+          SUM(merchants_w_sales) where category and l1_name are set and
+          l2_name is NULL (L1-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null and l2_name is null
+            then merchants_w_sales
+          end
+        fill_nulls_with: 0
+
+      - name: merchant_with_sales_l2
+        type: simple
+        label: Merchant with Sales L2
+        description: >
+          SUM(merchants_w_sales) where category, l1_name, and l2_name are all
+          set (L2-level rows).
+        agg: sum
+        expr: >
+          case
+            when category is not null and l1_name is not null and l2_name is not null
+            then merchants_w_sales
+          end
+        fill_nulls_with: 0

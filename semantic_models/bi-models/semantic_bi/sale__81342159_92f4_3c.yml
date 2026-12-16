@@ -1,0 +1,390 @@
+version: 2
+
+models:
+  - name: sale__81342159_92f4_3c
+    description: >
+      Consignment sale funnel logical view for Consumer Data / consignment /
+      Custom SQL Query. Grain is one row per consignment-eligible product
+      (consignment_pid ↔ original_pid) × activity slice (dt, client,
+      page_type, if_product_tray), with pre-aggregated impressions, clicks,
+      add-to-carts, transactions, orders, gmv, and refunds for both the
+      consignment PID and its mapped original PID. Implements Tableau
+      Custom SQL over dim_all_products, feed_tile_interactions_detail,
+      add_to_cart_data_detail, fct_transaction_variations, and
+      fact_trans_detail via ref(); does not rewrite physical models.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: consignment
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,cbca2f65-69d2-c891-354f-226a6fa48fb6,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/consignment/sale__81342159_92f4_3c.json
+          physical_tables:
+            - core_data.fct_transaction_variations
+            - wish.add_to_cart_data_detail
+            - wish.dim_all_products
+            - wish.fact_trans_detail
+            - wish.feed_tile_interactions_detail
+          hive_models:
+            - fct_transaction_variations
+            - add_to_cart_data_detail
+            - dim_all_products
+            - fact_trans_detail
+            - feed_tile_interactions_detail
+        usage: >
+          Pre-aggregated consignment vs original PID funnel. Filter
+          metric_time / dt (and apply the Tableau extract window
+          dt >= 2023-09-01 at query time; ATC attribution uses a 30-day
+          lookback before each txn day). Example group-by: dt, client,
+          page_type, if_product_tray, consignment_pid, original_pid,
+          if_has_original_pid. Summing pre-aggregated measure columns
+          matches the Tableau extract; ratio metrics are sum/sum.
+          FIXED-LOD pid-level and original-imp-weighted rates are
+          Tableau-side calcs — not MetricFlow metrics (see
+          tableau_fixed_lod_measures).
+        query_time_filters:
+          - "dt >= date '2023-09-01' (Tableau extract window; omitted from view SQL)"
+          - "ATC attribution subquery floor dt >= date '2023-08-01' omitted; 30-day relative lookback kept"
+        query_time_group_by:
+          - dt
+          - client
+          - page_type
+          - if_product_tray
+          - consignment_pid
+          - original_pid
+          - if_has_original_pid
+          - na_label
+        tableau_fixed_lod_measures:
+          - "% original  imp  — FIXED(consignment_pid) original_imp / FIXED() original_imp"
+          - "A2C Rate  pid level — FIXED pid add_to_carts/clicks"
+          - "A2C rate (Weighted by original imp) "
+          - "CTR rate  pid level"
+          - "CTR rate (Weighted by original imp) "
+          - "Conversion rate (Weighted by original imp)"
+          - "conversion rate  pid level"
+        parity_notes:
+          - "Kept is_consignment_eligible = 'true' as view-definition filter on dim_all_products."
+          - "Kept module_id != '4' OR module_id IS NULL (exclude Collection Tile) on feed_tile CTEs."
+          - "Kept 30-day ATC→txn attribution window (date_add day -30); omitted extract floors dt >= 2023-09-01 / 2023-08-01 as query-time."
+          - "Txn client mapped 0/1/3/4 → web/iosapp/androidapp/mobileweb (else other) to match feed_tile client strings."
+          - "imp↔a2c FULL JOIN keys omit if_product_tray; txn-agg FULL JOIN includes if_product_tray — matches view.sql."
+          - "Final join preserves view.sql: pid LEFT JOIN new_final ON consignment_pid=product_id only (no slice keys) then FULL OUTER JOIN original_final ON original_pid + dt + page_type + client + if_product_tray; WHERE pid.consignment_pid IS NOT NULL."
+          - "Hive wrappers expose dt as date; date()/date_add comparisons use date-typed columns."
+          - "Commented subpage_type / module_type / revenue expressions in view.sql are not active and are omitted."
+          - "page_type (group) is a Tableau UI group over page_type — use page_type dimension."
+          - "FIXED LOD / original-imp-weighted measures are Tableau table calcs; not authored as MetricFlow metrics."
+          - "na_label is the constant 'N/A' dimension from catalog field N/A."
+    semantic_model:
+      enabled: true
+      name: sale_81342159_92f4_3c
+    agg_time_dimension: dt
+
+    columns:
+      - name: sale_row_id
+        description: >
+          Surrogate primary key,
+          consignment_pid|original_pid|dt|client|page_type|if_product_tray.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: sale_row
+          description: >
+            One consignment↔original PID funnel activity slice
+            (dt × client × page_type × if_product_tray).
+
+      - name: dt
+        description: >
+          Activity calendar day from feed-tile / add-to-cart / txn facts
+          (coalesce of original and consignment sides). True grain is day;
+          America/Los_Angeles fact partitions upstream.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / channel string (feed_tile / a2c client, or txn client
+          mapped to web/iosapp/androidapp/mobileweb/other).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: page_type
+        description: >
+          Page type with nulls coalesced to 'unclassified'. Also backs
+          Tableau field page_type (group).
+        dimension:
+          type: categorical
+          label: page_type
+
+      - name: if_product_tray
+        description: >
+          'y' when page_type is Home, module_type is Product Row, and
+          collection_id is not null; else 'n'.
+        dimension:
+          type: categorical
+          label: if_product_tray
+
+      - name: if_has_original_pid
+        description: >
+          'y' when dim_all_products.consignment_original_pid is not null;
+          else 'n'.
+        dimension:
+          type: categorical
+          label: if_has_original_pid
+
+      - name: original_pid
+        description: >
+          Mapped original product id (consignment_original_pid from
+          dim_all_products).
+        dimension:
+          type: categorical
+          label: original_pid
+
+      - name: consignment_pid
+        description: Consignment product id (dim_all_products._id).
+        dimension:
+          type: categorical
+          label: consignment_pid
+
+      - name: na_label
+        description: Constant 'N/A' placeholder dimension from Tableau.
+        dimension:
+          type: categorical
+          label: N/A
+
+      - name: original_imp
+        description: Pre-aggregated original-PID impressions on this slice.
+      - name: original_clicks
+        description: Pre-aggregated original-PID clicks on this slice.
+      - name: original_add_to_carts
+        description: Pre-aggregated original-PID add-to-carts on this slice.
+      - name: original_txn
+        description: >
+          Pre-aggregated count distinct transaction_id for original_pid
+          on this slice.
+      - name: original_orders
+        description: >
+          Pre-aggregated count distinct order_id for original_pid on this
+          slice.
+      - name: original_gmv
+        description: Pre-aggregated sum(gmv_variation) for original_pid.
+      - name: original_refund_amount
+        description: Pre-aggregated sum(refund_amount) for original_pid.
+      - name: imp
+        description: Pre-aggregated consignment-PID impressions on this slice.
+      - name: clicks
+        description: Pre-aggregated consignment-PID clicks on this slice.
+      - name: add_to_carts
+        description: Pre-aggregated consignment-PID add-to-carts on this slice.
+      - name: txn
+        description: >
+          Pre-aggregated count distinct transaction_id for consignment_pid
+          on this slice.
+      - name: orders
+        description: >
+          Pre-aggregated count distinct order_id for consignment_pid on
+          this slice.
+      - name: gmv
+        description: Pre-aggregated sum(gmv_variation) for consignment_pid.
+      - name: refund_amount
+        description: Pre-aggregated sum(refund_amount) for consignment_pid.
+
+    metrics:
+      - name: imp
+        type: simple
+        label: imp
+        description: Sum of pre-aggregated consignment-PID impressions.
+        agg: sum
+        expr: imp
+        fill_nulls_with: 0
+
+      - name: clicks
+        type: simple
+        label: clicks
+        description: Sum of pre-aggregated consignment-PID clicks.
+        agg: sum
+        expr: clicks
+        fill_nulls_with: 0
+
+      - name: add_to_carts
+        type: simple
+        label: add_to_carts
+        description: Sum of pre-aggregated consignment-PID add-to-carts.
+        agg: sum
+        expr: add_to_carts
+        fill_nulls_with: 0
+
+      - name: txn
+        type: simple
+        label: txn
+        description: Sum of pre-aggregated consignment-PID transaction counts.
+        agg: sum
+        expr: txn
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: orders
+        description: Sum of pre-aggregated consignment-PID order counts.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: Sum of pre-aggregated consignment-PID gmv.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: refund_amount
+        type: simple
+        label: refund_amount
+        description: Sum of pre-aggregated consignment-PID refund amount.
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: original_imp
+        type: simple
+        label: original_imp
+        description: Sum of pre-aggregated original-PID impressions.
+        agg: sum
+        expr: original_imp
+        fill_nulls_with: 0
+
+      - name: original_clicks
+        type: simple
+        label: original_clicks
+        description: Sum of pre-aggregated original-PID clicks.
+        agg: sum
+        expr: original_clicks
+        fill_nulls_with: 0
+
+      - name: original_add_to_carts
+        type: simple
+        label: original_add_to_carts
+        description: Sum of pre-aggregated original-PID add-to-carts.
+        agg: sum
+        expr: original_add_to_carts
+        fill_nulls_with: 0
+
+      - name: original_txn
+        type: simple
+        label: original_txn
+        description: Sum of pre-aggregated original-PID transaction counts.
+        agg: sum
+        expr: original_txn
+        fill_nulls_with: 0
+
+      - name: original_orders
+        type: simple
+        label: original_orders
+        description: Sum of pre-aggregated original-PID order counts.
+        agg: sum
+        expr: original_orders
+        fill_nulls_with: 0
+
+      - name: original_gmv
+        type: simple
+        label: original_gmv
+        description: Sum of pre-aggregated original-PID gmv.
+        agg: sum
+        expr: original_gmv
+        fill_nulls_with: 0
+
+      - name: original_refund_amount
+        type: simple
+        label: original_refund_amount
+        description: Sum of pre-aggregated original-PID refund amount.
+        agg: sum
+        expr: original_refund_amount
+        fill_nulls_with: 0
+
+      - name: pid_count
+        type: simple
+        label: pid count
+        description: COUNT DISTINCT consignment_pid.
+        agg: count_distinct
+        expr: consignment_pid
+        fill_nulls_with: 0
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: SUM(clicks) / SUM(imp) for the consignment PID.
+        numerator: clicks
+        denominator: imp
+
+      - name: a2c_rate
+        type: ratio
+        label: a2c rate
+        description: SUM(add_to_carts) / SUM(clicks) for the consignment PID.
+        numerator: add_to_carts
+        denominator: clicks
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: SUM(orders) / SUM(add_to_carts) for the consignment PID.
+        numerator: orders
+        denominator: add_to_carts
+
+      - name: refund_rate
+        type: ratio
+        label: Refund Rate
+        description: SUM(refund_amount) / SUM(gmv) for the consignment PID.
+        numerator: refund_amount
+        denominator: gmv
+
+      - name: conversion_rate
+        type: derived
+        label: conversion rate
+        description: SUM(orders) * 1000 / SUM(imp) for the consignment PID.
+        expr: orders * 1000.0 / nullif(imp, 0)
+        input_metrics:
+          - name: orders
+          - name: imp
+
+      - name: original_ctr
+        type: ratio
+        label: Original CTR
+        description: SUM(original_clicks) / SUM(original_imp).
+        numerator: original_clicks
+        denominator: original_imp
+
+      - name: original_a2c_rate
+        type: ratio
+        label: original a2c rate
+        description: SUM(original_add_to_carts) / SUM(original_clicks).
+        numerator: original_add_to_carts
+        denominator: original_clicks
+
+      - name: original_checkout_rate
+        type: ratio
+        label: Original Checkout Rate
+        description: SUM(original_orders) / SUM(original_add_to_carts).
+        numerator: original_orders
+        denominator: original_add_to_carts
+
+      - name: original_refund_rate
+        type: ratio
+        label: Original Refund Rate
+        description: SUM(original_refund_amount) / SUM(original_gmv).
+        numerator: original_refund_amount
+        denominator: original_gmv
+
+      - name: original_conversion_rate
+        type: derived
+        label: original conversion rate
+        description: SUM(original_orders) * 1000 / SUM(original_imp).
+        expr: original_orders * 1000.0 / nullif(original_imp, 0)
+        input_metrics:
+          - name: original_orders
+          - name: original_imp

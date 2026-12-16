@@ -1,0 +1,770 @@
+version: 2
+
+models:
+  - name: orders_refunds_aggregate__981e1055_2759_a4
+    description: >
+      Orders Refunds Aggregate logical view for Tableau Customer Support /
+      Refunds and Returns 2.0 / Custom SQL Query. Shipped PPCX variation
+      lines (customer_support.ppcx_funnel) LEFT JOIN merchant dispute
+      outcomes (consumer.merchant_dispute_result) on m_transaction_id,
+      ticket truth (customer_support.ticket_truth_nholmes) on
+      transaction_id + variation_id, and dim_region_country for
+      country_name. Catalog view.sql rolls up to week × dimension keys
+      with SUM/COUNT measures; MetricFlow reproduces that via group-by.
+    config:
+      meta:
+        tableau:
+          project: Customer Support
+          workbook: Refunds and Returns 2.0
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,c6fbf179-ddef-a110-10bb-578356e67f69,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/customer_support/refunds_and_returns_2_0/orders_refunds_aggregate__981e1055_2759_a4.json
+          physical_tables:
+            - consumer.merchant_dispute_result
+            - core_data.dim_region_country
+            - customer_support.ppcx_funnel
+            - customer_support.ticket_truth_nholmes
+          hive_models:
+            - consumer__merchant_dispute_result
+            - core_data__dim_region_country
+            - ppcx_funnel
+            - ticket_truth_nholmes
+        timezone: UTC
+        grain: >
+          One row per shipped PPCX transaction × variation line × optional
+          ticket (ticket join may fan out). Catalog view.sql grain is one
+          row per week × wss × refund_actor × shipping_country ×
+          country_name × issue_request_categorization ×
+          structured_product_ancestor_category × price_bucket ×
+          delivery_program × merchant_eat_cost × md_refund_reason ×
+          dispute_status × claim.
+        usage: >
+          Example group-by matching Custom SQL grain: metric_time__week
+          (week_start), wss, refund_actor, shipping_country, country_name,
+          issue_request_categorization, structured_product_ancestor_category,
+          price_bucket, delivery_program, merchant_eat_cost (or
+          who_funded_the_refunds), md_refund_reason, dispute_status, claim.
+          Selected Dimension / Dimension Selector, Data Maturity Filter
+          (Maturity Window parameter), ICR Stacking Selector, 100% Stacked
+          / Calculation2 (TOTAL window), and Complete Quarter are
+          query-time only.
+        query_time_group_by:
+          - "Selected Dimension / Dimension Selector → choose one of: refund_actor, md_refund_reason, wss, issue_request_categorization, who_funded_the_refunds, shipping_country"
+          - "ICR Stacking Selector → use post_fulfilled_refunded_gmv or a client-side TOTAL share; both branches map to the same base measure"
+        query_time_filters:
+          - "Data Maturity Filter: week_start < current_date - [Maturity Window (days)] (parameter; not materialized)"
+          - "Complete Quarter: distinct_weeks = 13 over the query window (table calc; not materialized)"
+        parity_notes:
+          - "Finer grain than catalog GROUP BY so MetricFlow can roll up; SUM(gmv_variation)/SUM(refund_amount)/COUNT(m_transaction_id) match shipped_gmv / post_fulfilled_refunded_gmv / count_of_orders."
+          - "shipped = TRUE baked in (defines post-fulfillment population)."
+          - "week renamed to week_start (MetricFlow reserved grain); granularity week from date_trunc('week', from_unixtime(transaction_time))."
+          - "Bare wish_eat_cost / dispute_id in view.sql resolved to dispute.* (not on ppcx_funnel)."
+          - "parent_issue_type_string for claim comes from ticket_truth_nholmes; claim is null when no ticket."
+          - "dim_region_country collapsed to latest dt per country_code (max_by country_name); catalog joins raw dim without collapse."
+          - "Ticket LEFT JOIN may fan out when multiple tickets share a variation line — same inflation risk as Custom SQL summing after the join."
+          - "Dispute GMV measures inherit variation (± ticket) fan-out after join on m_transaction_id (same as Custom SQL)."
+          - "count_of_orders is count(m_transaction_id) not count-distinct — counts variation lines, matching view.sql."
+          - "Who Funded the Refunds labels are Merchant / Wish per this catalog (not the sibling Refund Date Explorer wording)."
+          - "CS Refunds as a Percent of Shipped GMV bound_formula looked corrupted (refund_actor / shipped_gmv); metric follows formula Total CS Refunds / Sum of Shipped GMV."
+          - "INR Customer Claim GMV Raised (copy) omitted — identical to INR Customer Claim GMV Raised."
+          - "100% Stacked Refund Distribution / Calculation2 are Tableau TOTAL window calcs — query-time only."
+          - "Commented alternate CTE in catalog view.sql (refund_date_explorer) is ignored; active SQL is refund_tli_main only."
+          - "Hive refs: consumer__merchant_dispute_result, core_data__dim_region_country, ppcx_funnel, ticket_truth_nholmes."
+          - "Natural metric names may collide with refund_date_explorer__65cc9d6e_6c3e_77 (shipped_gmv, post_fulfilled_refunded_gmv, etc.) — run review.prompt if dbt parse reports duplicates. Note shipped_gmv here is SUM(gmv_variation), sibling uses SUM(paid_amount)."
+    semantic_model:
+      enabled: true
+      name: orders_refunds_aggregate_981e1055_2759_a4
+    agg_time_dimension: week_start
+
+    columns:
+      - name: orders_refunds_aggregate_id
+        description: >
+          Surrogate key transaction_id|variation_id|ticket_id for this
+          logical view row (ticket_id empty when no ticket match).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: orders_refunds_aggregate_row
+          description: >
+            One shipped PPCX variation line with optional ticket and
+            dispute attributes in the Orders Refunds Aggregate view.
+
+      - name: week_start
+        description: >
+          Week-truncated calendar date from date_trunc('week',
+          from_unixtime(ppcx.transaction_time)). True grain is week
+          (UTC / Trino week start Monday). Renamed from catalog week
+          (MetricFlow reserved). Matches Tableau Week / week.
+        granularity: week
+        dimension:
+          type: time
+          label: Week
+
+      - name: wss
+        description: Wish Standards Score merchant tier from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: wss
+
+      - name: refund_actor
+        description: Channel or actor that issued the refund.
+        dimension:
+          type: categorical
+          label: refund_actor
+
+      - name: shipping_country
+        description: Destination shipping country code from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: Shipping Country
+
+      - name: country_name
+        description: >
+          Country display name from collapsed dim_region_country
+          (latest dt per country_code).
+        dimension:
+          type: categorical
+          label: country_name
+
+      - name: issue_request_categorization
+        description: >
+          Coarse issue label (INR, SNAD, Buyer Remorse, Fraud, etc.)
+          from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: issue_request_categorization
+
+      - name: structured_product_ancestor_category
+        description: Ancestor product category from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: structured_product_ancestor_category
+
+      - name: price_bucket
+        description: Price bucket from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: price_bucket
+
+      - name: delivery_program
+        description: >
+          coalesce(delivery_program, 'Untracked') — matches view.sql.
+        dimension:
+          type: categorical
+          label: delivery_program
+
+      - name: merchant_eat_cost
+        description: >
+          Funding code after dispute override: 0 when dispute.wish_eat_cost
+          = 1, else ppcx.merchant_eat_cost. GROUP BY key / Refund Funding.
+        dimension:
+          type: categorical
+          label: Refund Funding
+
+      - name: who_funded_the_refunds
+        description: >
+          Tableau Who Funded the Refunds: Merchant when merchant_eat_cost
+          = 1, Wish when = 0.
+        dimension:
+          type: categorical
+          label: Who Funded the Refunds
+
+      - name: md_refund_reason
+        description: Refund reason enum from ppcx_funnel.
+        dimension:
+          type: categorical
+          label: md_refund_reason
+
+      - name: dispute_status
+        description: >
+          Merchant Dispute Approved / Merchant Dispute Not Approved /
+          No Merchant Dispute — matches view.sql CASE on dispute
+          wish_eat_cost / dispute_id.
+        dimension:
+          type: categorical
+          label: dispute_status
+
+      - name: claim
+        description: >
+          SNAD Claim / INR Claim / null from shipped + ticket
+          parent_issue_type_string ('Issue with Item' / 'INR').
+        dimension:
+          type: categorical
+          label: claim
+
+      - name: is_womens_clothing
+        description: >
+          True when structured_product_ancestor_category contains
+          'Women' (Tableau Women's Clothing).
+        dimension:
+          type: categorical
+          label: "Women's Clothing "
+
+      - name: valid_delivery_program_week
+        description: >
+          True when week_start > date_add('day', -200, current_date).
+          Recomputes at query time via current_date.
+        dimension:
+          type: categorical
+          label: Valid Delivery Program Week
+
+      - name: m_transaction_id
+        description: >
+          Merchant order id. count(m_transaction_id) reproduces
+          count_of_orders (not distinct).
+        entity:
+          type: foreign
+          name: order
+
+      - name: transaction_id
+        description: Commerce transaction id.
+        entity:
+          type: foreign
+          name: transaction
+
+      - name: variation_id
+        description: Order line variation id.
+        entity:
+          type: foreign
+          name: variation
+
+      - name: ticket_id
+        description: >
+          Optional ticket id from ticket_truth_nholmes when joined;
+          NULL when no ticket.
+        entity:
+          type: foreign
+          name: ticket
+
+      - name: parent_issue_type_string
+        description: >
+          Ticket parent issue type used to derive claim (INR /
+          Issue with Item).
+
+      - name: gmv_variation
+        description: >
+          Variation GMV at row grain; SUM → shipped_gmv
+          (view.sql sum(gmv_variation)).
+
+      - name: refund_amount
+        description: >
+          Refund dollars at variation grain; SUM →
+          post_fulfilled_refunded_gmv.
+
+      - name: dispute_id
+        description: >
+          Latest dispute id from merchant_dispute_result when joined;
+          NULL when no dispute.
+
+      - name: dispute_wish_eat_cost
+        description: >
+          wish_eat_cost from merchant_dispute_result (1 = approved /
+          Wish eats cost).
+
+      - name: dispute_gmv_in_usd
+        description: Disputed GMV USD from merchant_dispute_result.
+
+      - name: disputed_refund_gmv
+        description: >
+          Row-level CASE: dispute_gmv_in_usd when dispute_id is not null
+          else 0. SUM → disputed_refunds.
+
+      - name: approved_dispute_gmv
+        description: >
+          Row-level CASE: dispute_gmv_in_usd when dispute_wish_eat_cost
+          = 1 else 0. SUM → approved_disputes.
+
+    metrics:
+      # --- base measures from view.sql ---
+      - name: shipped_gmv
+        type: simple
+        label: Sum of Shipped GMV (aggregate)
+        description: >
+          Sum of gmv_variation on shipped PPCX variation lines. Matches
+          view.sql sum(gmv_variation) as shipped_gmv.
+        agg: sum
+        expr: gmv_variation
+        fill_nulls_with: 0
+
+      - name: post_fulfilled_refunded_gmv
+        type: simple
+        label: Sum of All Post-Fulfilled Refunds (aggregate)
+        description: >
+          Sum of refund_amount on shipped variation lines. Matches
+          view.sql sum(ppcx.refund_amount) and catalog
+          post_fulfilled_refunded_gmv.
+        agg: sum
+        expr: refund_amount
+        fill_nulls_with: 0
+
+      - name: count_of_orders
+        type: simple
+        label: count_of_orders
+        description: >
+          Count of m_transaction_id values (not distinct) — counts
+          variation lines, matching view.sql count(ppcx.m_transaction_id).
+        agg: count
+        expr: m_transaction_id
+        fill_nulls_with: 0
+
+      - name: disputed_refunds
+        type: simple
+        label: disputed_refunds
+        description: >
+          Sum of dispute GMV USD when a dispute row is present. Also
+          MEC Refund GMV Disputed by Merchant.
+        agg: sum
+        expr: disputed_refund_gmv
+        fill_nulls_with: 0
+
+      - name: approved_disputes
+        type: simple
+        label: approved_disputes
+        description: >
+          Sum of dispute GMV USD where dispute.wish_eat_cost = 1. Also
+          Merchant Dispute GMV Approved & Paid Out.
+        agg: sum
+        expr: approved_dispute_gmv
+        fill_nulls_with: 0
+
+      - name: mec_refund_gmv_disputed_by_merchant
+        type: simple
+        label: MEC Refund GMV Disputed by Merchant
+        description: sum(disputed_refunds) — alias of disputed_refunds.
+        agg: sum
+        expr: disputed_refund_gmv
+        fill_nulls_with: 0
+
+      - name: merchant_dispute_gmv_approved_and_paid_out
+        type: simple
+        label: Merchant Dispute GMV Approved & Paid Out
+        description: sum(approved_disputes) — alias of approved_disputes.
+        agg: sum
+        expr: approved_dispute_gmv
+        fill_nulls_with: 0
+
+      - name: distinct_weeks
+        type: simple
+        label: Distinct Weeks
+        description: countd(week) → count distinct week_start.
+        agg: count_distinct
+        expr: week_start
+
+      # --- issue-request filtered refund GMV ---
+      - name: actual_sum_of_inr_refunds
+        type: simple
+        label: Actual Sum of INR Refunds
+        description: >
+          sum(case issue_request_categorization when 'INR' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'INR' then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: actual_sum_of_snad_refunds
+        type: simple
+        label: Actual Sum of SNAD Refunds
+        description: >
+          sum(case issue_request_categorization when 'SNAD' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'SNAD' then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: post_fulfilled_buyer_remorse_refunded_gmv
+        type: simple
+        label: Post Fulfilled Buyer Remorse Refunded GMV
+        description: >
+          sum(case issue_request_categorization when 'Buyer Remorse'
+          then post_fulfilled_refunded_gmv end).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'Buyer Remorse'
+            then refund_amount
+          end
+        fill_nulls_with: 0
+
+      - name: post_fulfilled_snad_refunded_gmv
+        type: simple
+        label: Post Fulfilled SNAD Refunded GMV
+        description: >
+          sum(case issue_request_categorization when 'SNAD' then
+          post_fulfilled_refunded_gmv end).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'SNAD' then refund_amount
+          end
+        fill_nulls_with: 0
+
+      - name: post_fulfilled_fraud_refunded_gmv
+        type: simple
+        label: Post-Fulfilled Fraud Refunded GMV
+        description: >
+          sum(case issue_request_categorization when 'Fraud' then
+          post_fulfilled_refunded_gmv end).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'Fraud' then refund_amount
+          end
+        fill_nulls_with: 0
+
+      - name: post_fulfilled_ina_refunded_gmv
+        type: simple
+        label: Post-Fulfilled INA Refunded GMV
+        description: >
+          sum(case issue_request_categorization when 'INR' then
+          post_fulfilled_refunded_gmv end). Same filter as Actual Sum of
+          INR Refunds (null vs 0 only differs before fill_nulls).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization = 'INR' then refund_amount
+          end
+        fill_nulls_with: 0
+
+      - name: all_other_merchant_eat_cost_refunds
+        type: simple
+        label: All Other Merchant Eat Cost Refunds
+        description: >
+          sum(if issue_request not INR/SNAD and merchant_eat_cost = 1
+          then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization != 'INR'
+              and issue_request_categorization != 'SNAD'
+              and merchant_eat_cost = 1
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: all_other_wish_eat_cost_refunds
+        type: simple
+        label: All Other Wish Eat Cost Refunds
+        description: >
+          sum(if issue_request not INR/SNAD and merchant_eat_cost = 0
+          then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when issue_request_categorization != 'INR'
+              and issue_request_categorization != 'SNAD'
+              and merchant_eat_cost = 0
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: total_cs_refunds
+        type: simple
+        label: Total CS Refunds
+        description: >
+          sum(case refund_actor when 'External CS Agent' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when refund_actor = 'External CS Agent' then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: total_mec_refunds
+        type: simple
+        label: Total MEC Refunds
+        description: >
+          sum(case merchant_eat_cost when 1 then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when merchant_eat_cost = 1 then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: total_wec_refunds_pre_disputes
+        type: simple
+        label: Total WEC Refunds (pre-disputes)
+        description: >
+          sum(case merchant_eat_cost when 0 then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when merchant_eat_cost = 0 then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: total_not_picked_up_item_refunds
+        type: simple
+        label: Total Not Picked Up Item Refunds
+        description: >
+          sum(case md_refund_reason when
+          'CONFIRMED_FUSION_ITEM_NOT_PICKED_UP' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when md_refund_reason = 'CONFIRMED_FUSION_ITEM_NOT_PICKED_UP'
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      # --- claim-based measures ---
+      - name: inr_customer_claim_gmv_approved
+        type: simple
+        label: INR Customer Claim GMV Approved
+        description: >
+          sum(case claim when 'INR Claim' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when claim = 'INR Claim' then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: inr_customer_claim_gmv_raised
+        type: simple
+        label: INR Customer Claim GMV Raised
+        description: >
+          sum(case claim when 'INR Claim' then shipped_gmv else 0 end).
+          Also covers catalog copy field.
+        agg: sum
+        expr: >
+          case
+            when claim = 'INR Claim' then gmv_variation
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: snad_customer_claim_gmv_approved
+        type: simple
+        label: SNAD Customer Claim GMV Approved
+        description: >
+          sum(case claim when 'SNAD Claim' then
+          post_fulfilled_refunded_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when claim = 'SNAD Claim' then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: snad_customer_claim_gmv_raised
+        type: simple
+        label: SNAD Customer Claim GMV Raised
+        description: >
+          sum(case claim when 'SNAD Claim' then shipped_gmv else 0 end).
+        agg: sum
+        expr: >
+          case
+            when claim = 'SNAD Claim' then gmv_variation
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: inr_merchant_claim_gmv_approved
+        type: simple
+        label: INR Merchant Claim GMV Approved
+        description: >
+          sum(if dispute_status = 'Merchant Dispute Approved' and
+          claim = 'INR Claim' then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when dispute_status = 'Merchant Dispute Approved'
+              and claim = 'INR Claim'
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: inr_merchant_claim_gmv_raised
+        type: simple
+        label: INR Merchant Claim GMV Raised
+        description: >
+          sum(if dispute_status in Approved/Not Approved and claim =
+          'INR Claim' then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when (
+              dispute_status = 'Merchant Dispute Approved'
+              or dispute_status = 'Merchant Dispute Not Approved'
+            ) and claim = 'INR Claim'
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: snad_merchant_claim_gmv_approved
+        type: simple
+        label: SNAD Merchant Claim GMV Approved
+        description: >
+          sum(if dispute_status = 'Merchant Dispute Approved' and
+          claim = 'SNAD Claim' then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when dispute_status = 'Merchant Dispute Approved'
+              and claim = 'SNAD Claim'
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      - name: snad_merchant_claim_gmv_raised
+        type: simple
+        label: SNAD Merchant Claim GMV Raised
+        description: >
+          sum(if dispute_status in Approved/Not Approved and claim =
+          'SNAD Claim' then post_fulfilled_refunded_gmv else 0).
+        agg: sum
+        expr: >
+          case
+            when (
+              dispute_status = 'Merchant Dispute Approved'
+              or dispute_status = 'Merchant Dispute Not Approved'
+            ) and claim = 'SNAD Claim'
+            then refund_amount
+            else 0
+          end
+        fill_nulls_with: 0
+
+      # --- derived funding after disputes ---
+      - name: total_merchant_eat_cost_refunds_after_disputes
+        type: derived
+        label: Total Merchant Eat Cost Refunds After Disputes
+        description: >
+          total_mec_refunds - approved_disputes.
+        expr: total_mec_refunds - approved_disputes
+        input_metrics:
+          - name: total_mec_refunds
+          - name: approved_disputes
+
+      - name: total_wish_eat_cost_refunds_after_disputes
+        type: derived
+        label: Total Wish Eat Cost Refunds After Disputes
+        description: >
+          total_wec_refunds_pre_disputes + approved_disputes.
+        expr: total_wec_refunds_pre_disputes + approved_disputes
+        input_metrics:
+          - name: total_wec_refunds_pre_disputes
+          - name: approved_disputes
+
+      - name: rate_of_wish_eat_cost_refund_funding
+        type: derived
+        label: Rate of Wish Eat Cost Refund Funding
+        description: >
+          Wish-after-disputes / (Wish-after-disputes + Merchant-after-disputes).
+        expr: >
+          (total_wec_refunds_pre_disputes + approved_disputes) * 1.0
+          / nullif(
+            (total_wec_refunds_pre_disputes + approved_disputes)
+            + (total_mec_refunds - approved_disputes),
+            0
+          )
+        input_metrics:
+          - name: total_wec_refunds_pre_disputes
+          - name: total_mec_refunds
+          - name: approved_disputes
+
+      # --- ratios ---
+      - name: average_refund_value
+        type: ratio
+        label: Average Refund Value
+        description: >
+          Sum of All Post-Fulfilled Refunds / sum(count_of_orders).
+        numerator: post_fulfilled_refunded_gmv
+        denominator: count_of_orders
+
+      - name: post_fulfilled_refund_rate
+        type: ratio
+        label: Post-Fulfilled Refund Rate
+        description: post_fulfilled_refunded_gmv / shipped_gmv.
+        numerator: post_fulfilled_refunded_gmv
+        denominator: shipped_gmv
+
+      - name: buyer_remorse_refund_rate
+        type: ratio
+        label: Buyer Remorse Refund Rate
+        description: >
+          Post Fulfilled Buyer Remorse Refunded GMV / Sum of Shipped GMV.
+        numerator: post_fulfilled_buyer_remorse_refunded_gmv
+        denominator: shipped_gmv
+
+      - name: fraud_refund_rate
+        type: ratio
+        label: Fraud Refund Rate
+        description: >
+          Post-Fulfilled Fraud Refunded GMV / Sum of Shipped GMV.
+        numerator: post_fulfilled_fraud_refunded_gmv
+        denominator: shipped_gmv
+
+      - name: inr_refund_rate
+        type: ratio
+        label: INR Refund Rate
+        description: >
+          Post-Fulfilled INA Refunded GMV / Sum of Shipped GMV.
+        numerator: post_fulfilled_ina_refunded_gmv
+        denominator: shipped_gmv
+
+      - name: snad_refund_rate
+        type: ratio
+        label: SNAD Refund Rate
+        description: >
+          Post Fulfilled SNAD Refunded GMV / Sum of Shipped GMV.
+        numerator: post_fulfilled_snad_refunded_gmv
+        denominator: shipped_gmv
+
+      - name: cs_refunds_as_a_percent_of_shipped_gmv
+        type: ratio
+        label: CS Refunds as a Percent of Shipped GMV
+        description: >
+          Total CS Refunds / Sum of Shipped GMV (formula; bound_formula
+          was corrupted).
+        numerator: total_cs_refunds
+        denominator: shipped_gmv
+
+      - name: not_picked_up_refunds_shipped_gmv
+        type: ratio
+        label: Not Picked Up Refunds / Shipped GMV
+        description: >
+          Total Not Picked Up Item Refunds / Sum of Shipped GMV.
+        numerator: total_not_picked_up_item_refunds
+        denominator: shipped_gmv
+
+      - name: inr_claim_creation_rate
+        type: ratio
+        label: INR Claim Creation Rate
+        description: >
+          INR Customer Claim GMV Raised / Sum of Shipped GMV.
+        numerator: inr_customer_claim_gmv_raised
+        denominator: shipped_gmv
+
+      - name: snad_claim_creation_rate
+        type: ratio
+        label: SNAD Claim Creation Rate
+        description: >
+          SNAD Customer Claim GMV Raised / Sum of Shipped GMV.
+        numerator: snad_customer_claim_gmv_raised
+        denominator: shipped_gmv

@@ -1,0 +1,796 @@
+version: 2
+
+models:
+  - name: nps_historical__561361e8_a460_89
+    description: >
+      Fact Trans Custom SQL for Tableau Ops Analytics / NPS.
+      Logical view joining wish.fact_trans_detail to
+      sweeper.wish_experience_survey on transaction_id =
+      c_transaction_id (INNER), filtered to nps_score IS NOT NULL and
+      dt >= 2021-01-01. Grain is commerce line item × survey event.
+    config:
+      meta:
+        tableau:
+          project: Ops Analytics
+          workbook: NPS
+          view: Fact Trans
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,043b659b-b6bd-ff50-98e8-0d2518c6b061,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/ops_analytics/nps/nps_historical__561361e8_a460_89.json
+          physical_tables:
+            - sweeper.wish_experience_survey
+            - wish.fact_trans_detail
+          hive_models:
+            - wish_experience_survey
+            - fact_trans_detail
+        grain: >
+          One row per (transaction_variation_id, survey_event_id) after
+          INNER JOIN survey.transaction_id = fact.c_transaction_id with
+          nps_score IS NOT NULL. Fan-out amplifies line-level sums; use
+          count_distinct NPS metrics.
+        usage: >
+          Group by metric_time__day (nps_date) plus nps_breakout,
+          shipping_country / key_countries / destination_region,
+          areas, wishpost_flag, cart_price_tier as needed. Prefer
+          promoters / passives / detractors / total_responses / nps for
+          NPS math (count_distinct on transaction_id). Apply the 720-day
+          transaction extract window at query time.
+        query_time_filters:
+          - "cast(from_unixtime(transaction_time) as date) between date_add('day', -720, current_date) and current_date (Tableau extract window; not baked into the view)"
+        query_time_group_by:
+          - "Date Survey / Date Transaction — Tableau parameter Dynamic Date *; use MetricFlow metric_time grain"
+          - "Current Week Flag Survey / Sunday|Saturday of Current Week Survey — DATETRUNC week TODAY()-7 Sunday; apply at query time"
+          - "Current Week Flag Transaction / Current Weeks Transactions / date filter for Transaction|Survey — DATEDIFF week vs TODAY()-46|-8; apply at query time"
+          - "Last 180/90 days Flag * / Mature Transaction Date / Month Flag / First|Last Day of Current|Last Month / Sunday of Current Week — TODAY()-relative; apply at query time"
+          - "Merchant Count / Merchants Per Order / Product Count / Products Per Order / Order Count / Mixed Order Flag / User Count / User Survey Count — Tableau FIXED LOD; approximate via MetricFlow group-by + count_distinct"
+          - "Country Name — full ISO→name CASE omitted (use shipping_country / key_countries); apply mapping at query time if needed"
+          - "Test presenter / Test presenter 2 text — Tableau Graph Selector parameters; apply at query time"
+          - "Promised Days to be Delivered / More than 50 Days TTD Flag — complex ISNULL(DATEDIFF) nested EDD; use expected_delivery_date + ttd / days_over_edd"
+        parity_notes:
+          - >
+            Omitted 720-day transaction lookback as query-time extract
+            window; kept dt >= date '2021-01-01' and nps_score IS NOT NULL.
+          - >
+            view.sql SELECT omitted survey payload (nps_score, answers,
+            transaction_id) and promote/neutral/detract/areas/Date.
+            Added from wish_experience_survey + derived flags (same
+            patterns as xpr_deep_dive nps_tahoe) so NPS fields[] can bind.
+          - >
+            Renamed Tableau aliases to snake_case (User_Confirmed_Delievry
+            → user_confirmed_delivery, Marked_Shipped_Date →
+            marked_shipped_date, confrimed_Shipped_Date →
+            confirmed_shipped_date, Released_to_merchant_Date →
+            released_to_merchant_date, NPS_date → nps_date, Date →
+            nps_date). Labels keep Tableau display names.
+          - >
+            Hive fact_trans_detail exposes physical total as total_amount;
+            projected as total to match view.sql.
+          - >
+            Delivery Date uses coalesce(user_confirmed_delivery,
+            delivered_date) equivalent to Tableau ISNULL swap.
+          - >
+            Days over EDD uses delivery_date − expected_delivery_date
+            (Tableau DATE(Delivery Date)−DATE(Expected Delivery Date)).
+          - >
+            Tableau Promoters/Detractors/Passives divide promote|detract|
+            neutral by FIXED Transaction Count; MetricFlow uses
+            count_distinct(transaction_id) with nps_breakout filters to
+            avoid line×survey fan-out inflation.
+          - >
+            Transaction Count / Transaction CountD FIXED LOD omitted as
+            simple metrics; use transaction_count /
+            transaction_count_distinct (count / count_distinct on
+            transaction_id).
+          - >
+            Country Name full CASE omitted (200+ ISO codes); key_countries
+            / top_countries / destination_region / origin_region covered.
+          - >
+            Added nps_historical_row_id (primary entity) and
+            transaction_variation_id / survey_event_id from Hive wrappers
+            (not in Custom SQL SELECT).
+          - >
+            refund_reason_category / provider_id marked measure in
+            Tableau; exposed as categorical dimensions (ids/categories).
+    semantic_model:
+      enabled: true
+      name: nps_historical_561361e8_a460_89
+    agg_time_dimension: nps_date
+
+    columns:
+      - name: nps_historical_row_id
+        description: >
+          Surrogate primary key —
+          transaction_variation_id|survey_event_id. One line×survey row.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: nps_historical_row
+          description: >
+            One fact_trans_detail line joined to one wish_experience_survey
+            event for the NPS Fact Trans datasource.
+
+      - name: transaction_variation_id
+        description: Hive fact_trans_detail line surrogate key.
+        entity:
+          type: foreign
+          name: transaction_variation
+
+      - name: survey_event_id
+        description: Hive wish_experience_survey event surrogate key.
+        entity:
+          type: foreign
+          name: survey_event
+
+      - name: c_transaction_id
+        description: Commerce transaction id (view.sql c_transaction_id).
+        entity:
+          type: foreign
+          name: commerce_transaction
+
+      - name: transaction_id
+        description: >
+          Survey transaction_id (join key to c_transaction_id). Tableau
+          transaction_id.
+        entity:
+          type: foreign
+          name: surveyed_transaction
+
+      - name: user_id
+        description: Buyer user id (view.sql User_id / Tableau User_id).
+        entity:
+          type: foreign
+          name: user
+
+      - name: merchant_id
+        description: Merchant id (view.sql merchant_id).
+        entity:
+          type: foreign
+          name: merchant
+
+      - name: product_id
+        description: Product id (view.sql product_id).
+        entity:
+          type: foreign
+          name: product
+
+      - name: m_transaction_id
+        description: Merchant transaction id (view.sql m_transaction_id).
+        dimension:
+          type: categorical
+          label: m_transaction_id
+
+      - name: nps_date
+        description: >
+          Survey event calendar date —
+          cast(from_unixtime(B.time) as date). Default metric time
+          (view.sql NPS_date; Tableau Date).
+        granularity: day
+        dimension:
+          type: time
+          label: NPS_date
+
+      - name: transaction_date
+        description: >
+          Transaction calendar date —
+          cast(from_unixtime(transaction_time) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: transaction_Date
+
+      - name: uid_reg_date
+        description: >
+          User registration date from ObjectId prefix
+          (America/Los_Angeles).
+        granularity: day
+        dimension:
+          type: time
+          label: UID_REG_date
+
+      - name: released_to_merchant_date
+        description: RTM calendar date (view.sql Released_to_merchant_Date).
+        granularity: day
+        dimension:
+          type: time
+          label: RTM_Date
+
+      - name: delivered_date
+        description: Delivered calendar date (view.sql delivered_Date).
+        granularity: day
+        dimension:
+          type: time
+          label: Delivered_Date
+
+      - name: user_confirmed_delivery
+        description: >
+          User-confirmed delivery date (Tableau User_Confirmed_Delievry).
+        granularity: day
+        dimension:
+          type: time
+          label: User_Confirmed_Delievry
+
+      - name: marked_shipped_date
+        description: Marked shipped calendar date.
+        granularity: day
+        dimension:
+          type: time
+          label: Marked_Shipped_Date
+
+      - name: confirmed_shipped_date
+        description: Confirmed shipped date (Tableau confrimed_Shipped_Date).
+        granularity: day
+        dimension:
+          type: time
+          label: confrimed_Shipped_Date
+
+      - name: confirmed_delivered_date
+        description: Confirmed delivered calendar date.
+        granularity: day
+        dimension:
+          type: time
+          label: confirmed_delivered_Date
+
+      - name: exp_delivery_date
+        description: Expected delivery date from exp_delivery_time.
+        granularity: day
+        dimension:
+          type: time
+          label: exp_delivery_date
+
+      - name: wish_express_delivery_deadline
+        description: Wish Express EDD calendar date.
+        granularity: day
+        dimension:
+          type: time
+          label: Wish Express EDD
+
+      - name: calendar_edd
+        description: >
+          Released_to_merchant_Date + max_shipping_time_shown
+          (Tableau Calendar EDD).
+        granularity: day
+        dimension:
+          type: time
+          label: Calendar EDD
+
+      - name: expected_delivery_date
+        description: >
+          LEAST(Wish Express EDD, Calendar EDD) — Tableau Expected
+          Delivery Date.
+        granularity: day
+        dimension:
+          type: time
+          label: Expected Delivery Date
+
+      - name: delivery_date
+        description: >
+          coalesce(user_confirmed_delivery, delivered_date) —
+          Tableau Delivery Date.
+        granularity: day
+        dimension:
+          type: time
+          label: Delivery Date
+
+      - name: state
+        description: Transaction state code.
+        dimension:
+          type: categorical
+          label: state
+
+      - name: state_reasons
+        description: Human-readable state (Tableau State Reasons).
+        dimension:
+          type: categorical
+          label: State Reasons
+
+      - name: refund_reason_category
+        description: Refund reason category code.
+        dimension:
+          type: categorical
+          label: refund_reason_category
+
+      - name: shipping_country
+        description: Destination country code (Tableau Destination Country).
+        dimension:
+          type: categorical
+          label: Destination Country
+
+      - name: shipping_state
+        description: Destination state.
+        dimension:
+          type: categorical
+          label: shipping_state
+
+      - name: shipping_city
+        description: Destination city.
+        dimension:
+          type: categorical
+          label: shipping_city
+
+      - name: origin_country
+        description: Origin country code (Tableau Origin Country).
+        dimension:
+          type: categorical
+          label: Origin Country
+
+      - name: country_code
+        description: Country code.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: shipping_country_tracking
+        description: Tracking destination country.
+        dimension:
+          type: categorical
+          label: shipping_country_tracking
+
+      - name: destination_region
+        description: Destination region bucket from shipping_country.
+        dimension:
+          type: categorical
+          label: Destination Region
+
+      - name: origin_region
+        description: Origin region bucket (null → China).
+        dimension:
+          type: categorical
+          label: Origin Region
+
+      - name: key_countries
+        description: Top destination countries else ROW.
+        dimension:
+          type: categorical
+          label: Key Countries
+
+      - name: top_countries
+        description: Extended top destinations else Global.
+        dimension:
+          type: categorical
+          label: Top Countries
+
+      - name: wish_fulfill_warehouse_id
+        description: Wish fulfill warehouse id.
+        dimension:
+          type: categorical
+          label: wish_fulfill_warehouse_id
+
+      - name: merchant_warehouse_id
+        description: Merchant warehouse id.
+        dimension:
+          type: categorical
+          label: merchant_warehouse_id
+
+      - name: shipping_option_id
+        description: Shipping option id.
+        dimension:
+          type: categorical
+          label: shipping_option_id
+
+      - name: is_strategic_merchant
+        description: Strategic merchant flag.
+        dimension:
+          type: categorical
+          label: is_strategic_merchant
+
+      - name: is_delivered
+        description: Delivered flag.
+        dimension:
+          type: categorical
+          label: is_delivered
+
+      - name: is_wish_express
+        description: Wish Express flag (raw).
+        dimension:
+          type: categorical
+          label: Is Wish Express
+
+      - name: wish_express
+        description: Wish Express with null → 'false'.
+        dimension:
+          type: categorical
+          label: Wish Express
+
+      - name: wishpost_flag
+        description: wishpost when provider_id = 235 else nonwishpost.
+        dimension:
+          type: categorical
+          label: wishpost flag
+
+      - name: provider_id
+        description: Shipping provider id.
+        dimension:
+          type: categorical
+          label: provider_id
+
+      - name: declined_reason
+        description: Decline reason.
+        dimension:
+          type: categorical
+          label: declined_reason
+
+      - name: merchant_payment_status
+        description: Merchant payment status.
+        dimension:
+          type: categorical
+          label: merchant_payment_status
+
+      - name: total
+        description: Cart total (Hive total_amount → total).
+        dimension:
+          type: categorical
+          label: Cart_total
+
+      - name: paid_price
+        description: Paid item price.
+        dimension:
+          type: categorical
+          label: Paid_Price
+
+      - name: cart_price_tier
+        description: Cart total price tier buckets.
+        dimension:
+          type: categorical
+          label: Cart Price Tier
+
+      - name: paid_item_price_tier
+        description: Paid price tier buckets.
+        dimension:
+          type: categorical
+          label: Paid Item Price Tier
+
+      - name: shipping_price_tier
+        description: Total shipping price tier buckets.
+        dimension:
+          type: categorical
+          label: Shipping Price Tier
+
+      - name: key_sales_dates
+        description: Named 2021–2022 sales holiday dates else Other.
+        dimension:
+          type: categorical
+          label: Key Sales Dates
+
+      - name: nps_score
+        description: Raw NPS score from survey (varchar).
+        dimension:
+          type: categorical
+          label: nps_score
+
+      - name: nps_breakout
+        description: Promoter / Detractor / Passive from nps_score.
+        dimension:
+          type: categorical
+          label: NPS Breakout
+
+      - name: nps_error_flag
+        description: Error week for survey dates 2022-01-30..02-05.
+        dimension:
+          type: categorical
+          label: NPS Error Flag
+
+      - name: nps_error_flag_transaction
+        description: Error week for transaction dates 2022-01-16..02-05.
+        dimension:
+          type: categorical
+          label: NPS Error Flag Transaction
+
+      - name: answers
+        description: Raw survey answers payload.
+        dimension:
+          type: categorical
+          label: answers
+
+      - name: areas
+        description: Response Area bucket from answers LIKE patterns.
+        dimension:
+          type: categorical
+          label: Response Area
+
+      - name: null_answers_flag
+        description: Null vs Answer on answers.
+        dimension:
+          type: categorical
+          label: Null Answers Flag
+
+      - name: cal_year
+        description: Calendar year of nps_date (Tableau Cal Year).
+        dimension:
+          type: categorical
+          label: Cal Year
+
+      - name: cal_year_transaction
+        description: Calendar year of transaction_date.
+        dimension:
+          type: categorical
+          label: Cal Year Transaction
+
+      - name: survey_month_name
+        description: Month name of nps_date (Tableau Month).
+        dimension:
+          type: categorical
+          label: Month
+
+      - name: survey_month_num
+        description: Month number of nps_date (Tableau Survey Month).
+        dimension:
+          type: categorical
+          label: Survey Month
+
+      - name: survey_year
+        description: Year of nps_date (Tableau Survey Year).
+        dimension:
+          type: categorical
+          label: Survey Year
+
+      - name: survey_date_str
+        description: Survey date as varchar (Tableau Survey Date).
+        dimension:
+          type: categorical
+          label: Survey Date
+
+      - name: transaction_date_str
+        description: Transaction date as varchar (Tableau Transaction Date).
+        dimension:
+          type: categorical
+          label: Transaction Date
+
+      - name: transaction_date_month
+        description: Month number string of transaction_date.
+        dimension:
+          type: categorical
+          label: Transaction Date Month
+
+      - name: transaction_date_year
+        description: Year string of transaction_date.
+        dimension:
+          type: categorical
+          label: Transaction Date Year
+
+      - name: month_transaction_name
+        description: Month name of transaction_date.
+        dimension:
+          type: categorical
+          label: Month Transaction
+
+      - name: year_half
+        description: H1/H2 from survey month.
+        dimension:
+          type: categorical
+          label: Year Half
+
+      - name: year_half_label
+        description: >
+          YYYY H1|H2 label (Tableau Year/Half).
+        dimension:
+          type: categorical
+          label: Year/Half
+
+      - name: days_over_edd
+        description: delivery_date − expected_delivery_date.
+        dimension:
+          type: categorical
+          label: Days over EDD
+
+      - name: ttd
+        description: >
+          Abs days from RTM to delivery_date (Tableau TTD).
+        dimension:
+          type: categorical
+          label: TTD
+
+      - name: promote
+        description: Row-level promoter flag (nps_score >= 9 → 1).
+
+      - name: neutral
+        description: Row-level passive flag (nps_score in 7–8 → 1).
+
+      - name: detract
+        description: Row-level detractor flag (nps_score <= 6 → 1).
+
+      - name: gmv
+        description: Line GMV.
+
+      - name: refund_amount
+        description: Refund amount.
+
+      - name: quantity
+        description: Sales units.
+
+      - name: qty_refunded
+        description: Units refunded.
+
+      - name: paid_shipping
+        description: Paid shipping amount.
+
+      - name: total_shipping
+        description: Total shipping amount.
+
+      - name: delivered
+        description: Delivered unix/flag measure column from fact.
+
+      - name: min_shipping_time_shown
+        description: Min shipping time shown (days).
+
+      - name: max_shipping_time_shown
+        description: Max shipping time shown (days).
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of line GMV (fan-out risk after survey join).
+        agg: sum
+        expr: gmv
+
+      - name: refunded_amount
+        type: simple
+        label: Refunded Amount
+        description: Sum of refund_amount.
+        agg: sum
+        expr: refund_amount
+
+      - name: sales_units
+        type: simple
+        label: Sales Units
+        description: Sum of quantity.
+        agg: sum
+        expr: quantity
+
+      - name: units_refunded
+        type: simple
+        label: Units Refunded
+        description: Sum of qty_refunded.
+        agg: sum
+        expr: qty_refunded
+
+      - name: paid_shipping
+        type: simple
+        label: paid_shipping
+        description: Sum of paid_shipping.
+        agg: sum
+        expr: paid_shipping
+
+      - name: total_shipping
+        type: simple
+        label: total_shipping
+        description: Sum of total_shipping.
+        agg: sum
+        expr: total_shipping
+
+      - name: delivered
+        type: simple
+        label: delivered
+        description: Sum of delivered column.
+        agg: sum
+        expr: delivered
+
+      - name: min_shipping_time_shown
+        type: simple
+        label: min_shipping_time_shown
+        description: Sum of min_shipping_time_shown.
+        agg: sum
+        expr: min_shipping_time_shown
+
+      - name: max_shipping_time_shown
+        type: simple
+        label: max_shipping_time_shown
+        description: Sum of max_shipping_time_shown.
+        agg: sum
+        expr: max_shipping_time_shown
+
+      - name: promote
+        type: simple
+        label: promote
+        description: Sum of row-level promote flag (inflates with fan-out).
+        agg: sum
+        expr: promote
+        fill_nulls_with: 0
+
+      - name: neutral
+        type: simple
+        label: neutral
+        description: Sum of row-level neutral flag (inflates with fan-out).
+        agg: sum
+        expr: neutral
+        fill_nulls_with: 0
+
+      - name: detract
+        type: simple
+        label: detract
+        description: Sum of row-level detract flag (inflates with fan-out).
+        agg: sum
+        expr: detract
+        fill_nulls_with: 0
+
+      - name: promoters
+        type: simple
+        label: Promoters
+        description: >
+          Distinct surveyed transactions with nps_breakout = Promoter.
+          Stand-in for Tableau Promoters (promote / Transaction Count).
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_historical_row__nps_breakout') }} = 'Promoter'
+
+      - name: passives
+        type: simple
+        label: Passives
+        description: >
+          Distinct surveyed transactions with nps_breakout = Passive.
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_historical_row__nps_breakout') }} = 'Passive'
+
+      - name: detractors
+        type: simple
+        label: Detractors
+        description: >
+          Distinct surveyed transactions with nps_breakout = Detractor.
+        agg: count_distinct
+        expr: transaction_id
+        filter: |
+          {{ Dimension('nps_historical_row__nps_breakout') }} = 'Detractor'
+
+      - name: total_responses
+        type: simple
+        label: Total Responses
+        description: >
+          Distinct surveyed transactions (Promoters + Detractors +
+          Passives denominator).
+        agg: count_distinct
+        expr: transaction_id
+
+      - name: nps
+        type: derived
+        label: NPS
+        description: >
+          ((promoters / total_responses) - (detractors / total_responses))
+          * 100.
+        expr: (promoters - detractors) * 100.0 / nullif(total_responses, 0)
+        input_metrics:
+          - name: promoters
+          - name: detractors
+          - name: total_responses
+
+      - name: nps_detractor_variance
+        type: derived
+        label: NPS Detractor Variance
+        description: promoters - detractors.
+        expr: promoters - detractors
+        input_metrics:
+          - name: promoters
+          - name: detractors
+
+      - name: transaction_count
+        type: simple
+        label: Transaction Count
+        description: >
+          Count of transaction_id rows at queried grain (Tableau FIXED
+          COUNT stand-in; not FIXED LOD).
+        agg: count
+        expr: transaction_id
+
+      - name: transaction_count_distinct
+        type: simple
+        label: Transaction CountD
+        description: Distinct transaction_id at queried grain.
+        agg: count_distinct
+        expr: transaction_id
+
+      - name: days_diff_test
+        type: simple
+        label: days diff test
+        description: >
+          Sum of uid_reg_date − transaction_date day difference.
+        agg: sum
+        expr: "date_diff('day', transaction_date, uid_reg_date)"
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: Row count at the queried grain (Tableau Number of Records = 1).
+        agg: sum
+        expr: "1"

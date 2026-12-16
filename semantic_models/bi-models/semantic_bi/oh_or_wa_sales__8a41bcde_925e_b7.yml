@@ -1,0 +1,258 @@
+version: 2
+
+models:
+  - name: oh_or_wa_sales__8a41bcde_925e_b7
+    description: >
+      OH / OR / WA sales tax logical view for Tax / Monthly State/City Tax
+      Reports / Custom SQL Query. Filters analytics.daily_rev_tahoe to US
+      shipping with Washington, Oregon, or Ohio destination states, normalizes
+      state names, and exposes line-grain GMV, gift card, discounts, net,
+      Wish Cash, paid merchant, merchant-eat cost, tax, commission, and
+      WA-rate (1.75%) tax_owed so MetricFlow SUM by order_approved_date ×
+      shipping_country × shipping_state reproduces the Custom SQL aggregates.
+    config:
+      meta:
+        tableau:
+          project: Tax
+          workbook: Monthly State/City Tax Reports
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,edba96fd-99e7-95ee-cbbc-07029ffa520b,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/tax/monthly_state_city_tax_reports/oh_or_wa_sales__8a41bcde_925e_b7.json
+          physical_tables:
+            - analytics.daily_rev_tahoe
+          hive_models:
+            - daily_rev_tahoe
+        timezone: America/Los_Angeles
+        grain: >
+          One row per approved commerce line (transaction_id × order_id ×
+          variation_id) for US shipping to OH / OR / WA. Catalog view.sql
+          grain is one row per (order_approved_date, shipping_country,
+          normalized shipping_state).
+        usage: >
+          Group by metric_time__day (order_approved_date) plus shipping_country
+          and shipping_state to match the Tableau extract. Apply partition /
+          extract windows as query-time filters: dt >= date '2021-12-01' and
+          order_approved_date >= date '2022-01-01'. Catalog field
+          "shipping_country, shipping_state" is a Tableau hierarchy over
+          shipping_country / shipping_state — use those dimensions. tax_owed
+          applies a flat 1.75% WA rate to commission_amount for all three
+          states (matches view.sql comment).
+        query_time_filters:
+          - "dt >= date '2021-12-01' (view.sql partition / extract window)"
+          - "order_approved_date >= date '2022-01-01' (view.sql LA order-approved day window)"
+        query_time_group_by:
+          - order_approved_date
+          - shipping_country
+          - shipping_state
+        parity_notes:
+          - "Omitted view.sql GROUP BY / SUM; finer commerce-line grain for MetricFlow rollup."
+          - "Baked in shipping_country = 'US' and OH/OR/WA shipping_state population filters (define who is counted)."
+          - "Omitted dt >= '2021-12-01' and order_approved_date >= '2022-01-01' from SQL (extract windows → query-time)."
+          - "shipping_state CASE normalizes wa/washington→Washington, or/oregon→Oregon, oh/ohio→Ohio (matches view.sql)."
+          - "commission_amount = price_before_promotions + shipping_before_promotions - paid_merchant_usd - merchant_eat_cost_amount_usd (not Hive commission_revenue)."
+          - "tax_owed = commission_amount * 0.0175 (WA rate applied to all rows in this view, per view.sql)."
+          - "giftcard / discounts columns alias giftcard_amount / discount_amount."
+          - "order_approved_date: date_format(from_unixtime(order_approved_time, 'America/Los_Angeles'), '%Y-%m-%d') cast to date; granularity day."
+          - "Tableau hierarchy field 'shipping_country, shipping_state' not materialized as its own dimension."
+    semantic_model:
+      enabled: true
+      name: oh_or_wa_sales_8a41bcde_925e_b7
+    agg_time_dimension: order_approved_date
+
+    columns:
+      - name: daily_rev_line_id
+        description: >
+          Surrogate primary key from daily_rev_tahoe,
+          transaction_id|order_id|variation_id.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: oh_or_wa_sales_line
+          description: >
+            Approved commerce line for US shipping to OH / OR / WA.
+
+      - name: order_approved_date
+        description: >
+          Order-approved calendar day in America/Los_Angeles from
+          date_format(from_unixtime(order_approved_time, 'America/Los_Angeles'),
+          '%Y-%m-%d'). Default metric time; day grain.
+        granularity: day
+        dimension:
+          type: time
+          label: order_approved_date
+
+      - name: shipping_country
+        description: Destination shipping country code (filtered to US in this view).
+        dimension:
+          type: categorical
+          label: shipping_country
+
+      - name: shipping_state
+        description: >
+          Normalized destination shipping state: Washington, Oregon, or Ohio
+          (from wa/washington, or/oregon, oh/ohio).
+        dimension:
+          type: categorical
+          label: shipping_state
+
+      - name: dt
+        description: >
+          Hive partition date on analytics.daily_rev_tahoe. Query-time filter
+          for extract window / pruning (view.sql dt >= '2021-12-01').
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: gmv
+        description: >
+          Line GMV = price_before_promotions + shipping_before_promotions
+          (pre-aggregation). MetricFlow sum by catalog dimensions reproduces
+          view.sql SUM(...).
+      - name: giftcard
+        description: Line giftcard_amount (pre-aggregation).
+      - name: discounts
+        description: Line discount_amount (pre-aggregation).
+      - name: net_amount
+        description: Line net_amount (pre-aggregation).
+      - name: wishcash_usage
+        description: Line wishcash_usage (pre-aggregation).
+      - name: paid_merchant_usd
+        description: Line paid_merchant_usd (pre-aggregation).
+      - name: merchant_eat_cost_amount_usd
+        description: Line merchant_eat_cost_amount_usd (pre-aggregation).
+      - name: tax_cost
+        description: Line tax_cost (pre-aggregation).
+      - name: tax_amount
+        description: Line tax_amount (pre-aggregation).
+      - name: commission_amount
+        description: >
+          Line commission =
+          price_before_promotions + shipping_before_promotions -
+          paid_merchant_usd - merchant_eat_cost_amount_usd.
+      - name: tax_owed
+        description: >
+          Line tax owed = commission_amount * 0.0175 (WA rate per view.sql).
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of GMV (price_before_promotions + shipping_before_promotions).
+          At catalog group-by dimensions reproduces view.sql SUM. Likely
+          collides with Hive daily_rev_tahoe.gmv — run review.prompt if
+          dbt parse reports a duplicate metric name.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: giftcard
+        type: simple
+        label: giftcard
+        description: >
+          Sum of giftcard_amount. Likely collides with Hive
+          daily_rev_tahoe.giftcard — run review.prompt if dbt parse reports
+          a duplicate.
+        agg: sum
+        expr: giftcard
+        fill_nulls_with: 0
+
+      - name: discounts
+        type: simple
+        label: discounts
+        description: >
+          Sum of discount_amount. Likely collides with Hive
+          daily_rev_tahoe.discounts — run review.prompt if dbt parse reports
+          a duplicate.
+        agg: sum
+        expr: discounts
+        fill_nulls_with: 0
+
+      - name: net_amount
+        type: simple
+        label: net_amount
+        description: >
+          Sum of net_amount. At catalog group-by dimensions reproduces
+          view.sql SUM(net_amount).
+        agg: sum
+        expr: net_amount
+        fill_nulls_with: 0
+
+      - name: wishcash_usage
+        type: simple
+        label: wishcash_usage
+        description: >
+          Sum of wishcash_usage. Likely collides with Hive
+          daily_rev_tahoe.wishcash_usage — run review.prompt if dbt parse
+          reports a duplicate.
+        agg: sum
+        expr: wishcash_usage
+        fill_nulls_with: 0
+
+      - name: paid_merchant_usd
+        type: simple
+        label: paid_merchant_usd
+        description: >
+          Sum of paid_merchant_usd. Likely collides with Hive
+          daily_rev_tahoe.paid_merchant_usd — run review.prompt if dbt parse
+          reports a duplicate.
+        agg: sum
+        expr: paid_merchant_usd
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_amount_usd
+        type: simple
+        label: merchant_eat_cost_amount_usd
+        description: >
+          Sum of merchant_eat_cost_amount_usd. At catalog group-by dimensions
+          reproduces view.sql SUM(merchant_eat_cost_amount_usd).
+        agg: sum
+        expr: merchant_eat_cost_amount_usd
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: tax_cost
+        description: >
+          Sum of tax_cost. Likely collides with Hive
+          daily_rev_tahoe.tax_cost — run review.prompt if dbt parse reports
+          a duplicate.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0
+
+      - name: tax_amount
+        type: simple
+        label: tax_amount
+        description: >
+          Sum of tax_amount. Likely collides with Hive
+          daily_rev_tahoe.tax_amount — run review.prompt if dbt parse reports
+          a duplicate.
+        agg: sum
+        expr: tax_amount
+        fill_nulls_with: 0
+
+      - name: commission_amount
+        type: simple
+        label: commission_amount
+        description: >
+          Sum of commission_amount =
+          price_before_promotions + shipping_before_promotions -
+          paid_merchant_usd - merchant_eat_cost_amount_usd. Distinct from
+          Hive commission_revenue (different formula).
+        agg: sum
+        expr: commission_amount
+        fill_nulls_with: 0
+
+      - name: tax_owed
+        type: simple
+        label: tax_owed
+        description: >
+          Sum of commission_amount * 0.0175 (WA rate applied per view.sql
+          to OH/OR/WA rows in this extract).
+        agg: sum
+        expr: tax_owed
+        fill_nulls_with: 0

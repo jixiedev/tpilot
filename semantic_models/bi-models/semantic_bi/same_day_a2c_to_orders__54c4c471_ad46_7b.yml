@@ -1,0 +1,178 @@
+version: 2
+
+models:
+  - name: same_day_a2c_to_orders__54c4c471_ad46_7b
+    description: >
+      Same-day add-to-cart → cart impression → order funnel for Tableau
+      Merchant Risk / Consumer Funnel / Custom SQL Query. Logical view over
+      core_data.fct_dau, sweeper_dev_pt.ulc_active_user_stages_daily,
+      sweeper_pt.requests, and core_data.fct_transaction_variations. Grain
+      matches the catalog Custom SQL: one row per (dt, client, lifecycle)
+      with pre-aggregated distinct user counts.
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Consumer Funnel
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,16cdcd35-c2dc-b50c-ab80-cdcd9031879e,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/consumer_funnel/same_day_a2c_to_orders__54c4c471_ad46_7b.json
+          physical_tables:
+            - core_data.fct_dau
+            - core_data.fct_transaction_variations
+            - sweeper_dev_pt.ulc_active_user_stages_daily
+            - sweeper_pt.requests
+          hive_models:
+            - fct_dau
+            - fct_transaction_variations
+            - ulc_active_user_stages_daily
+            - sweeper_pt__requests
+        grain: >
+          One row per (dt, client, lifecycle). a2c_uid_cnt is COUNT DISTINCT
+          users with num_a2c_actions > 0 on that day/client (lifecycle from
+          ULC left join). cart_imp_uid_cnt is COUNT DISTINCT of those users
+          who also hit cart-impression request tids (89, 30371, 33918) on the
+          same day/client. buyers_uid_cnt is COUNT DISTINCT of those users
+          with a same-day non-LTD transaction variation.
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          dau_date / dt / requests.dt >= date '2022-10-16'). Example
+          group-by: dt, client, lifecycle. Summing pre-aggregated
+          *_uid_cnt columns matches Tableau; ratio metrics are
+          sum(numerator) / sum(denominator).
+        query_time_filters:
+          - "dt >= date '2022-10-16' (Tableau extract window on dau_date / requests.dt / transaction dt; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - client
+          - lifecycle
+        parity_notes:
+          - >
+            Kept num_a2c_actions > 0 as the A2C cohort definition (view
+            statistical object), is_ltd_product != 'true' for buyers, and
+            _tid IN (89, 30371, 33918) for cart impressions.
+          - >
+            Omitted extract window >= '2022-10-16' as query-time filter on
+            all three date sources (fct_dau.dau_date, requests.dt,
+            fct_transaction_variations.dt).
+          - >
+            view.sql aliases dau_date as dt; this model uses
+            fct_dau.dau_activity_date (cast(dau_date as date)) as dt and
+            joins ULC / requests / buyers on that date-typed key.
+          - >
+            LEFT JOIN order preserved: a2c cohort ← cart requests ← buyers.
+            COUNT DISTINCT user_id after joins matches Custom SQL; fan-out
+            from many request rows does not inflate distinct counts.
+          - >
+            Commented cart_imp_user_type CASE in view.sql is inactive and
+            omitted.
+          - >
+            Pre-aggregated grain preserved so MetricFlow SUM of *_uid_cnt
+            matches Tableau SUM([*_uid_cnt]) rollups used in % metrics.
+    semantic_model:
+      enabled: true
+      name: same_day_a2c_to_orders_54c4c471_ad46_7b
+    agg_time_dimension: dt
+    primary_entity: same_day_a2c_slice
+
+    columns:
+      - name: dt
+        description: >
+          DAU activity day from fct_dau.dau_date (cast to DATE as
+          dau_activity_date). Day-grain aggregation time; slice key with
+          client and lifecycle.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / platform channel from fct_dau.client (web, iosapp,
+          androidapp, mobileweb, ...). Join key to requests._client for
+          cart impressions.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: lifecycle
+        description: >
+          Active-user lifecycle stage from
+          ulc_active_user_stages_daily (LEFT JOIN; null when no ULC row).
+        dimension:
+          type: categorical
+          label: lifecycle
+
+      - name: a2c_uid_cnt
+        description: >
+          Pre-aggregated COUNT DISTINCT users with num_a2c_actions > 0 on
+          this (dt, client, lifecycle) slice.
+
+      - name: cart_imp_uid_cnt
+        description: >
+          Pre-aggregated COUNT DISTINCT A2C users who also logged a
+          cart-impression request (_tid in 89, 30371, 33918) on the same
+          dt and client.
+
+      - name: buyers_uid_cnt
+        description: >
+          Pre-aggregated COUNT DISTINCT A2C users with a same-day
+          non-LTD (is_ltd_product != 'true') transaction variation.
+
+    metrics:
+      - name: a2c_uid_cnt
+        type: simple
+        label: a2c_uid_cnt
+        description: >
+          Sum of pre-aggregated distinct A2C user counts at the view grain.
+        agg: sum
+        expr: a2c_uid_cnt
+        fill_nulls_with: 0
+
+      - name: cart_imp_uid_cnt
+        type: simple
+        label: cart_imp_uid_cnt
+        description: >
+          Sum of pre-aggregated distinct cart-impression user counts at
+          the view grain.
+        agg: sum
+        expr: cart_imp_uid_cnt
+        fill_nulls_with: 0
+
+      - name: buyers_uid_cnt
+        type: simple
+        label: buyers_uid_cnt
+        description: >
+          Sum of pre-aggregated distinct same-day buyer user counts at
+          the view grain.
+        agg: sum
+        expr: buyers_uid_cnt
+        fill_nulls_with: 0
+
+      - name: pct_buyer
+        type: ratio
+        label: "% buyer"
+        description: >
+          Same-day buyer rate among A2C users:
+          sum(buyers_uid_cnt) / sum(a2c_uid_cnt).
+        numerator: buyers_uid_cnt
+        denominator: a2c_uid_cnt
+
+      - name: pct_cart_imp
+        type: ratio
+        label: "% cart imp"
+        description: >
+          Same-day cart-impression rate among A2C users:
+          sum(cart_imp_uid_cnt) / sum(a2c_uid_cnt).
+        numerator: cart_imp_uid_cnt
+        denominator: a2c_uid_cnt
+
+      - name: pct_cart_to_buy
+        type: ratio
+        label: "% cart to buy"
+        description: >
+          Same-day buy rate among cart-impression users:
+          sum(buyers_uid_cnt) / sum(cart_imp_uid_cnt).
+        numerator: buyers_uid_cnt
+        denominator: cart_imp_uid_cnt

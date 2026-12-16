@@ -1,0 +1,545 @@
+version: 2
+
+models:
+  - name: checkout_funnel__3c913ef4_41a9_b9
+    description: >
+      Checkout funnel × cart-split experiment slice for Tableau Merchant Risk
+      / Consumer Funnel / Custom SQL Query. Logical view over
+      abtesting.assignments, sweeper_pt.requests,
+      sweeper_dev_pt.ulc_active_user_stages_daily, and wish.fact_trans_detail.
+      Grain matches the catalog Custom SQL: one row per (dt, if_exp, bucket,
+      experimentation_name, lifecycle, exp_country, experiment dates/status,
+      exp_client, cart_type, country_code, client) with pre-aggregated
+      distinct-user funnel counts and sum(gmv).
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Consumer Funnel
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,0962901a-1789-f189-7f17-cc293bec27ae,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/consumer_funnel/checkout_funnel__3c913ef4_41a9_b9.json
+          physical_tables:
+            - abtesting.assignments
+            - sweeper_dev_pt.ulc_active_user_stages_daily
+            - sweeper_pt.requests
+            - wish.fact_trans_detail
+          hive_models:
+            - assignments
+            - ulc_active_user_stages_daily
+            - sweeper_pt__requests
+            - fact_trans_detail
+        grain: >
+          One row per (dt, if_exp, bucket, experimentation_name, lifecycle,
+          exp_country, experiment_starting_date, experiment_ending_date,
+          experiment_status, exp_client, cart_type, country_code, client).
+          Funnel measures are COUNT DISTINCT _uid by _tid cohorts after
+          LEFT JOIN experiment assignment, buyers, and ULC lifecycle.
+          gmv is SUM of buyer-day gmv joined on (dt, user_id).
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          dt >= date '2023-01-01' on assignments, requests, and
+          fact_trans_detail). Example group-by: dt, week_start, bucket,
+          experimentation_name, cart_type, country_code, client, lifecycle,
+          if_exp, should_include, if_during_experiment_period. Summing
+          pre-aggregated funnel counts matches Tableau SUM rollups used in
+          rate metrics.
+        query_time_filters:
+          - "dt >= date '2023-01-01' (Tableau extract window on assignments.dt, requests.dt, fact_trans_detail.dt; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - week_start
+          - bucket
+          - experimentation_name
+          - cart_type
+          - country_code
+          - client
+          - lifecycle
+          - if_exp
+          - exp_country
+          - exp_client
+          - should_include
+          - if_country_correct
+          - if_during_experiment_period
+          - experiment_status
+        query_time_dimensions_unmapped:
+          - "if before this week / if last week / if last last week / start of this|last|last last week — Tableau parameter [days gap] + TODAY(); query-time only"
+        measures_unmapped:
+          - "checkout click rate wow / order approved rate wow / order confirmation rate wow — depend on [if last week]/[if last last week] Tableau parameters; compute in BI over filtered metric_time"
+          - "order review rate / order review rate old / order review to place order / place order click rate / place order click rate old — Tableau table calcs gated on min(cart_type); filter cart_type at query time and use the unconditional ratio metrics below"
+        parity_notes:
+          - >
+            Kept experimentation_name IN (ios/android cart_split CA/US/IT/ES/AU
+            and phase_2) as the experiment cohort definition.
+          - >
+            Kept buyers filter (is_ltd_product IS NULL OR = 'false') and
+            requests filters (_tid funnel set; _client in androidapp/iosapp/msite).
+          - >
+            Omitted extract window >= '2023-01-01' as query-time filter on
+            assignments.dt, requests.dt, and fact_trans_detail.dt.
+          - >
+            Hive assignments.id exposed as subject_id; aliased to user_id.
+            experimentation_bucket aliased to bucket.
+          - >
+            Aliased view.sql _country_code → country_code and _client → client
+            because MetricFlow rejects leading-underscore semantic names.
+            Labels preserve Tableau field names _country_code / _client.
+          - >
+            LEFT JOIN order preserved: funnel requests ← exp (dt, user_id,
+            exp_client=_client) ← buyers (dt, user_id) ← ULC (user_id, dt).
+            COUNT DISTINCT _uid after joins matches Custom SQL; request
+            fan-out does not inflate distinct counts.
+          - >
+            view.sql _tid allow-list omits 41463 while still counting
+            review_order_page_cart_click on _tid=41463 — preserved; that
+            measure is always 0 under the Custom SQL as written.
+          - >
+            week_start = cast(date_trunc('week', dt) as date) implements
+            Tableau DATETRUNC('week', dt); named week_start because MetricFlow
+            reserves grain name week.
+          - >
+            Pre-aggregated grain preserved so MetricFlow SUM of funnel
+            counts matches Tableau SUM rollups used in rate metrics.
+    semantic_model:
+      enabled: true
+      name: checkout_funnel_3c913ef4_41a9_b9
+    agg_time_dimension: dt
+    primary_entity: checkout_funnel_slice
+
+    columns:
+      - name: dt
+        description: >
+          Funnel / assignment / buyer partition day (requests.dt). Day-grain
+          aggregation time; primary slice key with experiment and client dims.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: week_start
+        description: >
+          Monday week start of dt — Tableau DATETRUNC('week', dt). Trino
+          date_trunc('week', dt) starts Monday. Week grain.
+        granularity: week
+        dimension:
+          type: time
+          label: week
+
+      - name: if_exp
+        description: >
+          Whether the user had a matching cart-split assignment on this
+          dt/client ('y' / 'n').
+        dimension:
+          type: categorical
+          label: if_exp
+
+      - name: bucket
+        description: >
+          Experimentation bucket from assignments.experimentation_bucket
+          (control / show / …); null when if_exp = 'n'.
+        dimension:
+          type: categorical
+          label: bucket
+
+      - name: experimentation_name
+        description: >
+          Cart-split experiment key (ios/android cart_split country /
+          phase_2 variants).
+        dimension:
+          type: categorical
+          label: experimentation_name
+
+      - name: lifecycle
+        description: >
+          Active-user lifecycle stage from ulc_active_user_stages_daily
+          (LEFT JOIN; null when no ULC row).
+        dimension:
+          type: categorical
+          label: lifecycle
+
+      - name: exp_country
+        description: >
+          Experiment target country derived from experimentation_name
+          (CA / US / IT / ES / AU / Multiple Others).
+        dimension:
+          type: categorical
+          label: exp_country
+
+      - name: experiment_starting_date
+        description: >
+          First assignment partition day (min dt) for the experiment.
+        granularity: day
+        dimension:
+          type: time
+          label: experiment_starting_date
+
+      - name: experiment_ending_date
+        description: >
+          Last assignment partition day (max dt) when exp_status is stopped;
+          null while ongoing.
+        granularity: day
+        dimension:
+          type: time
+          label: experiment_ending_date
+
+      - name: experiment_status
+        description: >
+          ongoing if max assignment dt is within 3 days of current_date;
+          otherwise stopped.
+        dimension:
+          type: categorical
+          label: experiment_status
+
+      - name: exp_client
+        description: >
+          Experiment client derived from experimentation_name (iosapp /
+          androidapp).
+        dimension:
+          type: categorical
+          label: exp_client
+
+      - name: cart_type
+        description: >
+          new / old / unknown cart experience from client/country and bucket
+          rules in view.sql.
+        dimension:
+          type: categorical
+          label: cart_type
+
+      - name: country_code
+        description: >
+          Request country rolled up to US/CA/AU/IT/ES/GB or ROW. Aliased from
+          view.sql _country_code for MetricFlow naming rules.
+        dimension:
+          type: categorical
+          label: _country_code
+
+      - name: client
+        description: >
+          Request client channel (androidapp / iosapp / msite). Aliased from
+          view.sql _client for MetricFlow naming rules.
+        dimension:
+          type: categorical
+          label: _client
+
+      - name: if_country_correct
+        description: >
+          'y' when country_code equals exp_country; else 'n'. Implements
+          Tableau [_country_code]=[exp_country].
+        dimension:
+          type: categorical
+          label: if country correct
+
+      - name: if_during_experiment_period
+        description: >
+          'y' when dt is after experiment_starting_date and before
+          experiment_ending_date (or ending date is null).
+        dimension:
+          type: categorical
+          label: if during experiment period
+
+      - name: should_include
+        description: >
+          'n' when if_exp='y' and country does not match exp_country;
+          otherwise 'y'.
+        dimension:
+          type: categorical
+          label: should include
+
+      - name: experiment_ending_date_display
+        description: >
+          experiment_ending_date as varchar, or 'present' when null
+          (Tableau experiment_ending_date (copy)).
+        dimension:
+          type: categorical
+          label: experiment_ending_date (copy)
+
+      - name: gmv
+        description: >
+          Pre-aggregated sum of buyer-day gmv joined on (dt, user_id) at the
+          view grain.
+
+      - name: cart_imp
+        description: >
+          Pre-aggregated COUNT DISTINCT users with cart-impression tids
+          (89, 33918).
+
+      - name: cart_checkout_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with checkout-click tids
+          (1423, 41460, 41461, 41462).
+
+      - name: new_cart_rtb_checkout_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with RTB checkout tid 41462.
+
+      - name: new_cart_non_rtb_checkout_no_ship_no_bill_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with tid 41460.
+
+      - name: new_cart_non_rtb_checkout_no_bill_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with tid 41461.
+
+      - name: review_order_page_imp
+        description: >
+          Pre-aggregated COUNT DISTINCT users with review-order tid 33919.
+
+      - name: review_order_page_cart_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with tid 41463. Always 0 under
+          view.sql because 41463 is omitted from the requests _tid filter.
+
+      - name: place_order_click
+        description: >
+          Pre-aggregated COUNT DISTINCT users with place-order tids
+          (1423, 1424, 1425).
+
+      - name: order_confirmation_imp
+        description: >
+          Pre-aggregated COUNT DISTINCT users with order-confirmation tids
+          (30759, 30765, 357, 76).
+
+      - name: incoming_buyers
+        description: >
+          Pre-aggregated COUNT DISTINCT users with incoming_txns > 0 on an
+          order-confirmation tid day.
+
+      - name: approved_buyers
+        description: >
+          Pre-aggregated COUNT DISTINCT users with approved_txns > 0 on an
+          order-confirmation tid day.
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of pre-aggregated buyer GMV at the view grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: cart_imp
+        type: simple
+        label: cart_imp
+        description: >
+          Sum of pre-aggregated distinct cart-impression user counts.
+        agg: sum
+        expr: cart_imp
+        fill_nulls_with: 0
+
+      - name: cart_checkout_click
+        type: simple
+        label: cart_checkout_click
+        description: >
+          Sum of pre-aggregated distinct cart-checkout-click user counts.
+        agg: sum
+        expr: cart_checkout_click
+        fill_nulls_with: 0
+
+      - name: new_cart_rtb_checkout_click
+        type: simple
+        label: new_cart_rtb_checkout_click
+        description: >
+          Sum of pre-aggregated distinct RTB checkout-click user counts.
+        agg: sum
+        expr: new_cart_rtb_checkout_click
+        fill_nulls_with: 0
+
+      - name: new_cart_non_rtb_checkout_no_ship_no_bill_click
+        type: simple
+        label: new_cart_non_rtb_checkout_no_ship_no_bill_click
+        description: >
+          Sum of pre-aggregated distinct non-RTB no-ship-no-bill checkout
+          click user counts.
+        agg: sum
+        expr: new_cart_non_rtb_checkout_no_ship_no_bill_click
+        fill_nulls_with: 0
+
+      - name: new_cart_non_rtb_checkout_no_bill_click
+        type: simple
+        label: new_cart_non_rtb_checkout_no_bill_click
+        description: >
+          Sum of pre-aggregated distinct non-RTB no-bill checkout click
+          user counts.
+        agg: sum
+        expr: new_cart_non_rtb_checkout_no_bill_click
+        fill_nulls_with: 0
+
+      - name: new_cart_checkout_click_total
+        type: simple
+        label: new_cart_checkout_click_total
+        description: >
+          Sum of RTB + non-RTB new-cart checkout click cohorts — denominator
+          base for RTB Users %.
+        agg: sum
+        expr: >
+          coalesce(new_cart_rtb_checkout_click, 0)
+          + coalesce(new_cart_non_rtb_checkout_no_bill_click, 0)
+          + coalesce(new_cart_non_rtb_checkout_no_ship_no_bill_click, 0)
+        fill_nulls_with: 0
+
+      - name: review_order_page_imp
+        type: simple
+        label: review_order_page_imp
+        description: >
+          Sum of pre-aggregated distinct review-order page impression users.
+        agg: sum
+        expr: review_order_page_imp
+        fill_nulls_with: 0
+
+      - name: review_order_page_cart_click
+        type: simple
+        label: review_order_page_cart_click
+        description: >
+          Sum of pre-aggregated distinct review-order page cart-click users.
+        agg: sum
+        expr: review_order_page_cart_click
+        fill_nulls_with: 0
+
+      - name: place_order_click
+        type: simple
+        label: place_order_click
+        description: >
+          Sum of pre-aggregated distinct place-order click users.
+        agg: sum
+        expr: place_order_click
+        fill_nulls_with: 0
+
+      - name: order_confirmation_imp
+        type: simple
+        label: order_confirmation_imp
+        description: >
+          Sum of pre-aggregated distinct order-confirmation impression users.
+        agg: sum
+        expr: order_confirmation_imp
+        fill_nulls_with: 0
+
+      - name: incoming_buyers
+        type: simple
+        label: incoming_buyers
+        description: >
+          Sum of pre-aggregated distinct incoming-buyer user counts.
+        agg: sum
+        expr: incoming_buyers
+        fill_nulls_with: 0
+
+      - name: approved_buyers
+        type: simple
+        label: approved_buyers
+        description: >
+          Sum of pre-aggregated distinct approved-buyer user counts.
+        agg: sum
+        expr: approved_buyers
+        fill_nulls_with: 0
+
+      - name: checkout_success_rate
+        type: ratio
+        label: " checkout success rate"
+        description: >
+          sum(approved_buyers) / sum(cart_checkout_click).
+        numerator: approved_buyers
+        denominator: cart_checkout_click
+
+      - name: checkout_to_incoming_buyer_rate
+        type: ratio
+        label: " checkout to incoming buyer rate"
+        description: >
+          sum(incoming_buyers) / sum(cart_checkout_click).
+        numerator: incoming_buyers
+        denominator: cart_checkout_click
+
+      - name: rtb_users_pct
+        type: ratio
+        label: RTB Users %
+        description: >
+          sum(new_cart_rtb_checkout_click) / sum(RTB + non-RTB new-cart
+          checkout click cohorts).
+        numerator: new_cart_rtb_checkout_click
+        denominator: new_cart_checkout_click_total
+
+      - name: cart_imp_rate
+        type: ratio
+        label: cart imp rate
+        description: >
+          sum(cart_imp) / sum(cart_imp) — Tableau tautology (always 1 when
+          defined).
+        numerator: cart_imp
+        denominator: cart_imp
+
+      - name: checkout_click_rate
+        type: ratio
+        label: checkout click rate
+        description: >
+          sum(cart_checkout_click) / sum(cart_imp).
+        numerator: cart_checkout_click
+        denominator: cart_imp
+
+      - name: checkout_click_to_place_order
+        type: ratio
+        label: checkout click to place order
+        description: >
+          sum(place_order_click) / sum(cart_checkout_click).
+        numerator: place_order_click
+        denominator: cart_checkout_click
+
+      - name: checkout_click_to_review_order
+        type: ratio
+        label: checkout click to review order
+        description: >
+          sum(review_order_page_imp) / sum(cart_checkout_click).
+        numerator: review_order_page_imp
+        denominator: cart_checkout_click
+
+      - name: order_approved_rate
+        type: ratio
+        label: order approved rate
+        description: >
+          sum(approved_buyers) / sum(cart_imp).
+        numerator: approved_buyers
+        denominator: cart_imp
+
+      - name: order_confirmation_rate
+        type: ratio
+        label: order confirmation rate
+        description: >
+          sum(order_confirmation_imp) / sum(cart_imp).
+        numerator: order_confirmation_imp
+        denominator: cart_imp
+
+      - name: order_review_rate
+        type: ratio
+        label: order review rate
+        description: >
+          sum(review_order_page_imp) / sum(cart_imp). Tableau gates on
+          min(cart_type) <> 'old'; filter cart_type at query time.
+        numerator: review_order_page_imp
+        denominator: cart_imp
+
+      - name: order_review_to_place_order
+        type: ratio
+        label: order review to place order
+        description: >
+          sum(place_order_click) / sum(review_order_page_imp). Tableau gates
+          on min(cart_type)='new'; filter cart_type at query time.
+        numerator: place_order_click
+        denominator: review_order_page_imp
+
+      - name: place_order_click_rate
+        type: ratio
+        label: place order click rate
+        description: >
+          sum(place_order_click) / sum(cart_imp). Tableau gates on
+          min(cart_type) <> 'old'; filter cart_type at query time.
+        numerator: place_order_click
+        denominator: cart_imp
+
+      - name: review_order_to_click_place_order
+        type: ratio
+        label: review order to click place order
+        description: >
+          sum(place_order_click) / sum(review_order_page_imp).
+        numerator: place_order_click
+        denominator: review_order_page_imp

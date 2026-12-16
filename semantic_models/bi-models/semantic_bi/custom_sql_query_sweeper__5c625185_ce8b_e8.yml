@@ -1,0 +1,237 @@
+version: 2
+
+models:
+  - name: custom_sql_query_sweeper__5c625185_ce8b_e8
+    description: >
+      Ad-log journey investigator logical view (Consumer Data /
+      ad_log_journey_investigator / Custom SQL Query). Grain is one row per
+      ad-click calendar day × client × user_type × is_wad_campaign ×
+      campaign_type × campaign_id, with pre-aggregated distinct ad-click
+      user funnel counts into feed_tile_interactions (any / landing page 17
+      / WAD page 19), sweeper_pt.requests, and collection events (_tid in
+      31413, 31414). Implements Tableau Custom SQL over Hive refs; does not
+      rewrite the physical models.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: ad_log_journey_investigator
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,4a810740-a079-b752-cbc0-9e171b10135c,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/ad_log_journey_investigator/custom_sql_query_sweeper__5c625185_ce8b_e8.json
+          physical_tables:
+            - bi.dim_wad_campaigns
+            - core_data.fct_dau_w_bots
+            - sweeper.feed_tile_interactions
+            - sweeper_pt.realtime_external_ad_clicks
+            - sweeper_pt.requests
+            - tmp.dim_campaign_lookup_temp
+          hive_models:
+            - dim_wad_campaigns
+            - fct_dau_w_bots
+            - feed_tile_interactions
+            - sweeper_pt__realtime_external_ad_clicks
+            - sweeper_pt__requests
+            - dim_campaign_lookup_temp
+        usage: >
+          Pre-aggregated ad-click → FTI / requests funnel view. Filter
+          metric_time / dt (apply the Tableau extract window
+          dt >= date '2023-09-21' at query time on all upstream partitions).
+          Example group-by: dt, client, user_type, is_wad_campaign,
+          campaign_type, campaign_id. Percent of Users Loaded Collection
+          Event = collection_event_users / total_ad_click_users.
+          Summing pre-aggregated user counts across a subset of dimensions
+          is sum-of-slice-distincts, not a global distinct.
+        query_time_filters:
+          - "dt >= date '2023-09-21' (Tableau extract window on adclicks, fti, fct_dau_w_bots, and requests CTEs; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - client
+          - user_type
+          - is_wad_campaign
+          - campaign_type
+          - campaign_id
+        parity_notes:
+          - "Omitted dt >= '2023-09-21' on every CTE (extract lookback → query-time)."
+          - "Kept uid is not null on adclicks (defines the clicker population)."
+          - "Kept num_impressions > 0 on impression_users (defines DAU join cohort for user_type)."
+          - "campaign_id uses Hive wrapper pre-extract coalesce(get_json_object campaign_id/c, from_ad) — equivalent to view.sql json_extract_scalar coalesce."
+          - "Hive wrappers expose dt as date; joins are date-to-date. Query-time filter should use date '2023-09-21'."
+          - "COUNT DISTINCT user_id patterns match view.sql; measures are then summable pre-aggregates at the view grain."
+          - "Tableau fields 'Total Users in Feed Tile Interactions' and 'Users with Records in Feed Tile Interactions' share users_in_feed_tile_interactions."
+          - "Bare measure fields (total_ad_click_users, collection_event_users, …) share the same SUM metrics as their labeled Tableau counterparts."
+          - "impression_users.user_had_impression is computed but unused in the final SELECT (matches view.sql)."
+    semantic_model:
+      enabled: true
+      name: custom_sql_query_sweeper_5c625185_ce8b_e8
+    agg_time_dimension: dt
+
+    columns:
+      - name: ad_log_journey_id
+        description: >
+          Surrogate primary key,
+          dt|client|user_type|is_wad_campaign|campaign_type|campaign_id.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: ad_log_journey_row
+          description: >
+            One ad-click funnel slice for a calendar day × client ×
+            user type × WAD flag × campaign type × campaign.
+
+      - name: dt
+        description: >
+          Ad-click partition / calendar day from
+          sweeper_pt.realtime_external_ad_clicks (cast to date in the Hive
+          wrapper). True grain is day. Anchors same-day FTI / DAU /
+          requests joins.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client platform from ad-click `_client` (view.sql client).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: user_type
+        description: >
+          DAU user_type from fct_dau_w_bots via LEFT JOIN on user_id + dt;
+          coalesce to 'Not in DAU Table' when no match (view.sql).
+        dimension:
+          type: categorical
+          label: user_type
+
+      - name: is_wad_campaign
+        description: >
+          'WAD Campaign' when campaign_id is on bi.dim_wad_campaigns,
+          else 'Not WAD Campaign' (view.sql CASE).
+        dimension:
+          type: categorical
+          label: is_wad_campaign
+
+      - name: campaign_type
+        description: >
+          Spreadsheet campaign type from tmp.dim_campaign_lookup_temp.type;
+          coalesce to 'Not in Campaign Type Spreadsheet' when no match.
+        dimension:
+          type: categorical
+          label: Campaign Type (per spreadsheet)
+
+      - name: campaign_id
+        description: >
+          Resolved external paid-media campaign id from the ad-click log
+          (coalesce json campaign_id, json c, from_ad).
+        dimension:
+          type: categorical
+          label: campaign_id
+
+      - name: total_ad_click_users
+        description: >
+          Count distinct ad-click user_id at the view grain. Pre-aggregated
+          — summing across slices is sum-of-slice-distincts.
+
+      - name: users_in_feed_tile_interactions
+        description: >
+          Count distinct ad-click users with a same-day FTI row.
+          Pre-aggregated — summing across slices is sum-of-slice-distincts.
+
+      - name: fti_adlanding_users
+        description: >
+          Count distinct ad-click users with same-day FTI page_id like
+          '%17%' (Ads Landing). Pre-aggregated.
+
+      - name: fti_wad_page_users
+        description: >
+          Count distinct ad-click users with same-day FTI page_id like
+          '%19%' (Wish After Dark). Pre-aggregated.
+
+      - name: requests_users
+        description: >
+          Count distinct ad-click users with a same-day sweeper_pt.requests
+          row. Pre-aggregated.
+
+      - name: collection_event_users
+        description: >
+          Count distinct ad-click users with same-day requests _tid in
+          (31413, 31414). Pre-aggregated.
+
+    metrics:
+      - name: total_ad_click_users
+        type: simple
+        label: Total Ad Click Users
+        description: >
+          SUM of pre-aggregated distinct ad-click users at
+          dt × client × user_type × is_wad_campaign × campaign_type ×
+          campaign_id. Also backs Tableau field total_ad_click_users.
+        agg: sum
+        expr: total_ad_click_users
+        fill_nulls_with: 0
+
+      - name: users_in_feed_tile_interactions
+        type: simple
+        label: Total Users in Feed Tile Interactions
+        description: >
+          SUM of pre-aggregated distinct ad-click users with a same-day
+          FTI row. Also backs Tableau fields 'Users with Records in Feed
+          Tile Interactions' and users_in_feed_tile_interactions.
+        agg: sum
+        expr: users_in_feed_tile_interactions
+        fill_nulls_with: 0
+
+      - name: fti_adlanding_users
+        type: simple
+        label: Users with Ad Landing Logging in Feed Tile Interactions
+        description: >
+          SUM of pre-aggregated distinct ad-click users with same-day FTI
+          Ads Landing logging (page_id like '%17%'). Also backs Tableau
+          field fti_adlanding_users.
+        agg: sum
+        expr: fti_adlanding_users
+        fill_nulls_with: 0
+
+      - name: fti_wad_page_users
+        type: simple
+        label: fti_wad_page_users
+        description: >
+          SUM of pre-aggregated distinct ad-click users with same-day FTI
+          WAD page logging (page_id like '%19%').
+        agg: sum
+        expr: fti_wad_page_users
+        fill_nulls_with: 0
+
+      - name: requests_users
+        type: simple
+        label: Users with Records in sweeper.requests
+        description: >
+          SUM of pre-aggregated distinct ad-click users with a same-day
+          sweeper_pt.requests row. Also backs Tableau field requests_users.
+        agg: sum
+        expr: requests_users
+        fill_nulls_with: 0
+
+      - name: collection_event_users
+        type: simple
+        label: Users with a Collection Event in Requests
+        description: >
+          SUM of pre-aggregated distinct ad-click users with same-day
+          collection events (_tid in 31413, 31414). Also backs Tableau
+          field collection_event_users.
+        agg: sum
+        expr: collection_event_users
+        fill_nulls_with: 0
+
+      - name: percent_of_users_loaded_collection_event
+        type: ratio
+        label: Percent of Users Loaded Collection Event
+        description: >
+          collection_event_users / total_ad_click_users. Matches Tableau
+          [Users with a Collection Event in Requests] / [Total Ad Click
+          Users].
+        numerator: collection_event_users
+        denominator: total_ad_click_users

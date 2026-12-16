@@ -1,0 +1,532 @@
+version: 2
+
+models:
+  - name: fusion_deep_dive__d82418b4_bac7_53
+    description: >
+      Fusion local-pickup Fact Trans logical view for Logistics / Local
+      Pickup Store Weekly Scan Review. fact_trans_detail LEFT JOIN
+      wishpost_order_clean_full_cycle (max dt) LEFT JOIN
+      merch_fusion_order_detail LEFT JOIN wl_all_store_packages, filtered
+      to delivery_program = Fusion and state NOT IN (0, 4, 10), DISTINCT
+      on the Custom SQL output columns (GROUP BY 1..16).
+    config:
+      meta:
+        tableau:
+          project: Logistics
+          workbook: Local Pickup Store Weekly Scan Review
+          view: Fact Trans
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,7d9f193c-ec47-3bbc-7897-41f68cdfb288,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/logistics/local_pickup_store_weekly_scan_review/fusion_deep_dive__d82418b4_bac7_53.json
+          physical_tables:
+            - analytics.merch_fusion_order_detail
+            - final_mile.wl_all_store_packages
+            - wish.fact_trans_detail
+            - wishpost.wishpost_order_clean_full_cycle
+          hive_models:
+            - merch_fusion_order_detail
+            - wl_all_store_packages
+            - fact_trans_detail
+            - wishpost_order_clean_full_cycle
+        grain: >
+          One distinct row per (delivered_ts, store_id, confirmed_shipped,
+          warehouse_delivered_ts, arrive_warehouse_ts, depart_warehouse_ts,
+          arrive_dest_country_ts, estimated_delivery_time, refund_flag,
+          shipping_country, arrived_at_store, scanned_at_store,
+          customer_pickup, c_transaction_id, orders, transaction_date)
+          after the four-table join — matches Custom SQL GROUP BY 1..16.
+        usage: >
+          Default metric_time is delivered_ts (calendar date of delivery).
+          Group by store_id / unique_store_id / delivery_week for
+          store-week scan rates. Apply the 100-day time/order_time extract
+          windows at query time when matching the Tableau extract.
+        query_time_filters:
+          - >
+            fact_trans_detail.time >= to_unixtime(date_add('day', -100,
+            current_date)) (Tableau extract window; not baked into the view)
+          - >
+            fact_trans_detail.order_time >= to_unixtime(date_add('day',
+            -100, current_date)) (Tableau extract window; not baked in)
+        query_time_group_by:
+          - delivery_week
+          - store_id
+          - unique_store_id
+          - shipping_country
+          - destination_region
+          - key_destination_country
+          - scanned_at_store_flag
+          - scanned_at_store_tier
+          - current_week_flag
+          - refund_flag
+        parity_notes:
+          - >
+            Preserved Fusion delivery_program, state NOT IN (0,4,10), and
+            wishpost dt = max(dt) snapshot. LEFT JOIN + WHERE Fusion is
+            equivalent to requiring a matching Fusion wishpost row.
+          - >
+            Omitted 100-day a.time / a.order_time extract windows as
+            query-time filters — expect a broader history than the Tableau
+            extract unless those filters are re-applied.
+          - >
+            Scan-timing flags follow Tableau formula Days For Store to
+            Scan (force 0 when scan < delivered_to_store); bound_formula
+            int(Scanned_at_store)=0 is treated as days_for_store_to_scan=0.
+          - >
+            Tableau FIXED LOD fields (2 days or Less to Scan, 3 Days or
+            More to Scan, Fixed Scan Rate, Total Scans, Order Threshold,
+            Pass / Fail Test, Fail Count, test scans total) are store-week
+            FIXED calcs — approximate via group-by unique_store_id /
+            delivery_week on the simple sum metrics; true FIXED Pass/Fail
+            thresholds are not MetricFlow-native here.
+          - >
+            Pass / Fail, Pass / Fail Flag, and Current Week Flag catalog
+            bound_formulas incorrectly substitute delivered_ts for date
+            filter / Fixed Scan Rate; SQL uses the Tableau formula
+            (DATEDIFF week vs TODAY for current_week_flag).
+          - >
+            P10 / P50 / P90 TTD (PERCENTILE) not declared — MetricFlow has
+            no percentile agg; use ttd_days externally if needed.
+          - >
+            Scanned at Store Tier (copy) / (copy) (copy) collapse to one
+            scanned_at_store_tier_monthly dimension.
+          - >
+            Destination Country Name / Region / Staying-Exiting CASE maps
+            copied from catalog formulas (SX→Netherlands name; Australia
+            region separate from Oceania).
+          - >
+            Trino date_trunc('week') starts Monday; Tableau DATETRUNC week
+            may differ by workbook locale/week-start.
+          - >
+            merch_fusion on m_transaction_id and wl_all_store_packages on
+            c_transaction_id can fan out before GROUP BY; DISTINCT on
+            output columns matches Custom SQL.
+    semantic_model:
+      enabled: true
+      name: fusion_deep_dive_d82418b4_bac7_53
+    agg_time_dimension: delivered_ts
+
+    columns:
+      - name: fact_trans_row_id
+        description: >
+          Surrogate primary key for one distinct Fact Trans extract row
+          (concat of grain columns).
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: fusion_fact_trans_row
+          description: >
+            One distinct Fusion Fact Trans row after join + GROUP BY.
+
+      - name: delivered_ts
+        description: >
+          coalesce(wishpost.delivered_ts, fact_trans.delivered) as date.
+          Default metric time (Delivered Date).
+        granularity: day
+        dimension:
+          type: time
+          label: Delivered Date
+
+      - name: delivery_week
+        description: >
+          date_trunc('week', delivered_ts) as date (Delievry Week).
+        granularity: week
+        dimension:
+          type: time
+          label: Delievry Week
+
+      - name: transaction_date
+        description: cast(from_unixtime(transaction_time) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: Transaction Date
+
+      - name: transaction_week
+        description: date_trunc('week', transaction_date) as date.
+        granularity: week
+        dimension:
+          type: time
+          label: Transaction Week
+
+      - name: confirmed_shipped
+        description: cast(from_unixtime(confirmed_shipped) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: Confirmed Shipped
+
+      - name: warehouse_delivered_ts
+        description: WishPost warehouse_delivered_ts as date.
+        granularity: day
+        dimension:
+          type: time
+          label: warehouse_delivered_ts
+
+      - name: arrive_warehouse_ts
+        description: WishPost arrive_warehouse_ts as date.
+        granularity: day
+        dimension:
+          type: time
+          label: Arrive Warehouse TS
+
+      - name: depart_warehouse_ts
+        description: WishPost depart_warehouse_ts as date.
+        granularity: day
+        dimension:
+          type: time
+          label: Depart Warehouse TS
+
+      - name: arrive_dest_country_ts
+        description: WishPost arrive_dest_country_ts as date.
+        granularity: day
+        dimension:
+          type: time
+          label: arrive_dest_country_ts
+
+      - name: estimated_delivery_time
+        description: >
+          date_add(day, max_shipping_time_shown,
+          date(from_unixtime(released_to_merchant_time))).
+        granularity: day
+        dimension:
+          type: time
+          label: Estimated Delivery Date
+
+      - name: arrived_at_store
+        description: >
+          cast(from_unixtime(merch_fusion.checkpoint_23_ts) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: Arrived At Store
+
+      - name: scanned_at_store
+        description: >
+          cast(from_unixtime(merch_fusion.store_scan_time) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: Scanned At Store
+
+      - name: customer_pickup
+        description: >
+          cast(from_unixtime(merch_fusion.picked_up_time) as date).
+        granularity: day
+        dimension:
+          type: time
+          label: Customer_Pickup
+
+      - name: delivered_to_store
+        description: >
+          coalesce(arrived_at_store, delivered_ts) — Delivered to Store.
+        granularity: day
+        dimension:
+          type: time
+          label: Delivered to Store
+
+      - name: store_id
+        description: Store id from wl_all_store_packages.
+        entity:
+          type: foreign
+          name: store
+
+      - name: c_transaction_id
+        description: Commerce transaction id from fact_trans_detail.
+        entity:
+          type: foreign
+          name: commerce_transaction
+
+      - name: orders
+        description: >
+          m_transaction_id AS Orders — merchant transaction id for
+          COUNTD(Orders).
+        entity:
+          type: foreign
+          name: merchant_transaction
+
+      - name: refund_flag
+        description: Refunded when qty_refunded > 0 else Non_Refunded.
+        dimension:
+          type: categorical
+          label: Refund Flag
+
+      - name: shipping_country
+        description: Destination country code (Destination Country).
+        dimension:
+          type: categorical
+          label: Destination Country
+
+      - name: destination_country_name
+        description: ISO2 → country name CASE from catalog.
+        dimension:
+          type: categorical
+          label: Destination Country Name
+
+      - name: destination_country_staying_exiting
+        description: Staying / Exiting map from catalog (else raw code).
+        dimension:
+          type: categorical
+          label: Destination Country Staying / Exiting
+
+      - name: destination_region
+        description: Region map from catalog (else raw code).
+        dimension:
+          type: categorical
+          label: Destination Region
+
+      - name: key_destination_country
+        description: >
+          US/GB/DE/FR/CA/IT/MX/BR kept; else ROW.
+        dimension:
+          type: categorical
+          label: KEY Destination Country
+
+      - name: date_filter
+        description: >
+          date_diff('week', delivered_ts, current_date).
+        dimension:
+          type: categorical
+          label: date filter
+
+      - name: current_week_flag
+        description: >
+          Week in Progress / Last Closed Week / Prior Closed Week /
+          GT 2 weeks ago from date_filter.
+        dimension:
+          type: categorical
+          label: Current Week Flag
+
+      - name: unique_store_id
+        description: >
+          store_id || cast(date_trunc('week', delivered_ts) as varchar).
+        dimension:
+          type: categorical
+          label: Unique Store ID
+
+      - name: days_for_store_to_scan
+        description: >
+          Days scan − delivered_to_store; 0 when scan before delivery;
+          null when no scan.
+        dimension:
+          type: categorical
+          label: Days For Store to Scan (int)
+
+      - name: days_for_store_to_scan_str
+        description: STR(Days For Store to Scan) — catalog string form.
+        dimension:
+          type: categorical
+          label: Days For Store to Scan
+
+      - name: neg_days
+        description: >
+          STR(scanned_at_store − delivered_to_store) including negatives.
+        dimension:
+          type: categorical
+          label: NEG DAYS
+
+      - name: days_to_ship
+        description: confirmed_shipped − transaction_date (days).
+        dimension:
+          type: categorical
+          label: Days to Ship
+
+      - name: days_to_ship_bucket
+        description: 7 or less / 8-12 / Over 13 days.
+        dimension:
+          type: categorical
+          label: Days to Ship Bucket
+
+      - name: days_to_warehouse_flag
+        description: Greater / Less Than 12 Days to warehouse.
+        dimension:
+          type: categorical
+          label: Days to Warehouse Flag
+
+      - name: ttd_days
+        description: delivered_ts − transaction_date (TTD days).
+        dimension:
+          type: categorical
+          label: TTD
+
+      - name: delivered_ttd_days
+        description: Date(delivered_ts) − DATE(transaction_date).
+        dimension:
+          type: categorical
+          label: Delivered TTD
+
+      - name: delivered_ttd_bucket
+        description: Within a Week / 1-2 / 2-3 / 3-4 / Over 4 Weeks.
+        dimension:
+          type: categorical
+          label: Delivered TTD Bucket
+
+      - name: scanned_at_store_flag
+        description: No Scan At Store vs Scanned at Store.
+        dimension:
+          type: categorical
+          label: Scanned at Store Flag
+
+      - name: scanned_at_store_tier
+        description: >
+          No Scan / Same Day / 1 Day / 2-7 Days / More Than 7 Days.
+        dimension:
+          type: categorical
+          label: Scanned at Store Tier
+
+      - name: scanned_at_store_tier_monthly
+        description: >
+          Less Than 2 Days to Scan Monthly Rate vs No Scan or 3+ days
+          (both catalog copy fields).
+        dimension:
+          type: categorical
+          label: Scanned at Store Tier (copy)
+
+      - name: order_threshold_step_1
+        description: 3 when BR/CL else 5.
+        dimension:
+          type: categorical
+          label: Order Threshold  Step 1
+
+      - name: is_2_or_less_days_to_scan
+        description: >
+          Row flag 1 when scanned within 0–2 days of delivered_to_store
+          (incl. forced 0 when scan before arrival).
+
+      - name: is_3_or_more_days_to_scan
+        description: >
+          Row flag 1 when no scan or scan − delivered_to_store >= 3
+          (0 when delivered_to_store > scan).
+
+      - name: days_for_customer_pickup
+        description: customer_pickup − scanned_at_store (days).
+
+      - name: days_for_store_to_scan_raw
+        description: >
+          scanned_at_store − delivered_to_store (raw; may be negative).
+
+      - name: days_to_deliver_to_store
+        description: delivered_to_store − transaction_date (days).
+
+      - name: days_to_warehouse
+        description: arrive_warehouse_ts − transaction_date (days).
+
+      - name: promise_and_delivery_variance
+        description: estimated_delivery_time − delivered_ts (days).
+
+    metrics:
+      - name: two_or_less_days_to_scan
+        type: simple
+        label: 2 or less days to scan
+        description: >
+          Sum of row flags for packages scanned within 0–2 days of
+          delivered_to_store (or forced same-day when scan precedes
+          arrival). Also underlies FIXED "2 days or Less to Scan" when
+          grouped by unique_store_id.
+        agg: sum
+        expr: is_2_or_less_days_to_scan
+
+      - name: three_or_more_days_to_scan
+        type: simple
+        label: 3 or more days to scan
+        description: >
+          Sum of row flags for no-scan or scan lag >= 3 days. Also
+          underlies FIXED "3 Days or More to Scan" at store-week grain.
+        agg: sum
+        expr: is_3_or_more_days_to_scan
+
+      - name: packages_with_scan_timing
+        type: simple
+        label: Packages with scan timing
+        description: >
+          Denominator for 2 or Less Scan Rate:
+          two_or_less + three_or_more flags per row.
+        agg: sum
+        expr: is_2_or_less_days_to_scan + is_3_or_more_days_to_scan
+
+      - name: two_or_less_scan_rate
+        type: ratio
+        label: 2 or Less Scan Rate
+        description: >
+          two_or_less_days_to_scan / (two_or_less + three_or_more).
+          FIXED Scan Rate approximates this at unique_store_id group-by.
+        numerator: two_or_less_days_to_scan
+        denominator: packages_with_scan_timing
+
+      - name: avg_days_for_customer_to_pick_up
+        type: simple
+        label: AVG Days For Customer to Pick Up
+        description: avg(customer_pickup − scanned_at_store).
+        agg: average
+        expr: days_for_customer_pickup
+
+      - name: avg_days_for_store_to_scan
+        type: simple
+        label: AVG Days For Store to Scan
+        description: avg(scanned_at_store − delivered_to_store).
+        agg: average
+        expr: days_for_store_to_scan_raw
+
+      - name: avg_days_to_deliver_to_store
+        type: simple
+        label: AVG Days to Deliver to Store
+        description: avg(delivered_to_store − transaction_date).
+        agg: average
+        expr: days_to_deliver_to_store
+
+      - name: avg_days_to_ship
+        type: simple
+        label: AVG Days to Ship
+        description: avg(confirmed_shipped − transaction_date).
+        agg: average
+        expr: days_to_ship
+
+      - name: avg_days_to_warehouse
+        type: simple
+        label: AVG Days to Warehouse
+        description: avg(arrive_warehouse_ts − transaction_date).
+        agg: average
+        expr: days_to_warehouse
+
+      - name: avg_delivered_ttd
+        type: simple
+        label: AVG Delivered TTD
+        description: AVG(date(delivered_ts) − date(transaction_date)).
+        agg: average
+        expr: delivered_ttd_days
+
+      - name: avg_ttd
+        type: simple
+        label: Avg TTD
+        description: AVG(delivered_ts − transaction_date).
+        agg: average
+        expr: ttd_days
+
+      - name: orders
+        type: simple
+        label: "Orders "
+        description: COUNTD(Orders) = count distinct m_transaction_id.
+        agg: count_distinct
+        expr: orders
+
+      - name: store_count
+        type: simple
+        label: Store Count
+        description: COUNTD(store_id).
+        agg: count_distinct
+        expr: store_id
+
+      - name: number_of_records
+        type: simple
+        label: Number of Records
+        description: Row count at Fact Trans extract grain (Tableau = 1).
+        agg: count
+        expr: "1"
+
+      - name: promise_and_delivery_variance
+        type: simple
+        label: Promise And Delivery Variance
+        description: >
+          Sum of (estimated_delivery_time − delivered_ts) days — Tableau
+          default SUM on bare measure expression.
+        agg: sum
+        expr: promise_and_delivery_variance

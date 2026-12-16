@@ -1,0 +1,615 @@
+version: 2
+
+models:
+  - name: get_d90_mqs_stats__755e3f1e_030f_70
+    description: >
+      D90 MQS stats Custom SQL for Tableau Supply Data / MQS Dashboard.
+      Logical view over supply.alli_mid_tier_daily_stats_country_category
+      LEFT JOIN supply.merchant_mqs_logging LEFT JOIN wish.dim_all_merchants
+      (GMV/orders/impressions/ATC by dt × score_tier × country × bd_rep with
+      last-week / prior-week slices), FULL OUTER JOIN merchant MID counts from
+      merchant_mqs_logging (latest datestr, active_past_sale_d90 = 'true') ×
+      dim_all_merchants. Grain is one row per (dt, score_tier, country, bd_rep).
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: MQS Dashboard
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,119db019-d7c0-7889-3734-e3be133b6b8a,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/mqs_dashboard/get_d90_mqs_stats__755e3f1e_030f_70.json
+          physical_tables:
+            - supply.alli_mid_tier_daily_stats_country_category
+            - supply.merchant_mqs_logging
+            - wish.dim_all_merchants
+          hive_models:
+            - alli_mid_tier_daily_stats_country_category
+            - merchant_mqs_logging
+            - wish__dim_all_merchants
+        grain: >
+          One row per (dt, score_tier, country, bd_rep) after mid-tier × MQS
+          logging × merchant dim rollup, full-outer-joined to latest-datestr
+          active MID counts on the same keys, then filtered to a.dt and
+          a.score_tier not null. Measure columns are pre-aggregated sums /
+          distinct day counts at that extract grain; active_mids_sale_d90 is
+          non-zero only on the latest merchant_mqs_logging datestr.
+        usage: >
+          Group by metric_time__day (dt) plus score_tier / score_tier_label,
+          country, bd_rep. Sum gmvd90, num_ordersd90, impressions_d90,
+          atc_d90, cur_week_*, prev_week_*, active_mids_sale_d90 across
+          slices. Use ratio / derived metrics for AOV, RPM, WoW, and
+          Platinum/Gold (q*) shares. Apply the Tableau extract lookback at
+          query time (see query_time_filters). curr_week_start / curr_week_end
+          / refresh_time labels are constants per run.
+        query_time_filters:
+          - "dt >= date_add('day', -91, current_date) (Tableau extract lookback on mid-tier a.dt; not baked into the view)"
+        query_time_group_by:
+          - dt
+          - score_tier
+          - score_tier_label
+          - country
+          - bd_rep
+          - curr_week_start
+          - curr_week_end
+        query_time_params:
+          - name: today
+            tableau: TODAY()
+            note: Tableau TODAY(); use current_date at query time — not materialised.
+          - name: Checkout Rate
+            tableau: "[RPM]/[AOV]/[federated...]/[federated...]"
+            note: >
+              Catalog bound_formula references unresolved federated
+              Calculation_* fields; not authored as a MetricFlow metric.
+        parity_notes:
+          - >
+            Omitted view.sql extract window
+            date(a.dt) >= date_add('day', -91, current_date) as a query-time
+            filter. Physical mid-tier table is already ~90-day overwrite;
+            apply the same window at query time for exact Tableau parity.
+          - >
+            Preserved CURRENT_DATE-relative curr_week_start / curr_week_end
+            and cur_week_* / prev_week_* CASE windows inside the view
+            (column definitions, not extract filters).
+          - >
+            Hive wrappers expose dt / datestr as date; joins use a.dt =
+            b.datestr (date) without date() casts from Custom SQL varchar.
+          - >
+            bd_rep and merchant_count country come from wish__dim_all_merchants
+            (COALESCE(suspected_country, merchant_country)); gmv_and_orders
+            country stays a.country from mid-tier. Final select keeps a.bd_rep
+            (not COALESCE with merchant_count), matching view.sql.
+          - >
+            FULL OUTER JOIN merchant_count then WHERE a.dt is not null and
+            a.score_tier is not null — merchant_count-only rows are dropped;
+            active_mids attach only when keys match a gmv_and_orders row.
+          - >
+            WSS Tier calculated field materialised as score_tier_label:
+            Early Stage → Unassessed, else score_tier.
+          - >
+            Last Refresh Time / Last Week Beginning / Last Week End string
+            labels materialised as last_refresh_time_label,
+            last_week_beginning_label, last_week_end_label.
+          - >
+            Platform SoV WoW and Last Week Platform SoV % catalog formulas
+            are SUM(x)/SUM(x) (± prior); authored as-is (tautological when
+            non-null). Last Week qSoV % / qSoV WoW use Platinum|Gold filter
+            over impressions and are the meaningful SoV measures.
+          - >
+            Checkout Rate not authored — bound_formula references unresolved
+            federated Calculation_* fields.
+          - >
+            Pre-aggregated measure columns are summed again by MetricFlow the
+            same way Tableau SUM works on the extract.
+    semantic_model:
+      enabled: true
+      name: get_d90_mqs_stats_755e3f1e_030f_70
+    agg_time_dimension: dt
+
+    columns:
+      - name: get_d90_mqs_stats_row_id
+        description: >
+          Surrogate primary key: dt|score_tier|country|bd_rep.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: get_d90_mqs_stats_row
+          description: >
+            One (dt, score_tier, country, bd_rep) D90 MQS extract row with
+            week-slice and MID-count measures.
+
+      - name: dt
+        description: >
+          MQS snapshot / activity day from merchant_mqs_logging.datestr
+          (coalesced with merchant_count dt). Default metric time; daily grain.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+
+      - name: curr_week_start
+        description: >
+          Start of last complete week —
+          date_trunc('week', date_add('day', -7, current_date)). Constant per run.
+        granularity: week
+        dimension:
+          type: time
+          label: curr_week_start
+
+      - name: curr_week_end
+        description: >
+          End of last complete week —
+          date_add('day', 6, curr_week_start). Constant per run.
+        granularity: week
+        dimension:
+          type: time
+          label: curr_week_end
+
+      - name: score_tier
+        description: >
+          WSS / MQS score_tier from merchant_mqs_logging (point-in-time on
+          datestr).
+        dimension:
+          type: categorical
+          label: WSS Tier
+
+      - name: score_tier_label
+        description: >
+          Tableau WSS Tier calculated field — Early Stage mapped to
+          Unassessed, else score_tier.
+        dimension:
+          type: categorical
+          label: "WSS Tier   "
+
+      - name: country
+        description: >
+          Country key used in the extract join — mid-tier country coalesced
+          with dim COALESCE(suspected_country, merchant_country) from MID
+          count.
+        dimension:
+          type: categorical
+          label: country
+
+      - name: bd_rep
+        description: >
+          BD rep from wish.dim_all_merchants on the gmv_and_orders side
+          (a.bd_rep in view.sql).
+        dimension:
+          type: categorical
+          label: bd_rep
+
+      - name: refresh_time
+        description: >
+          View refresh timestamp (current_timestamp at query). Not a
+          MetricFlow time dimension.
+
+      - name: last_refresh_time_label
+        description: >
+          Tableau Last Refresh Time display string.
+        dimension:
+          type: categorical
+          label: Last Refresh Time
+
+      - name: last_week_beginning_label
+        description: >
+          Tableau Last Week Beginning display string over curr_week_start.
+        dimension:
+          type: categorical
+          label: Last Week Beginning
+
+      - name: last_week_end_label
+        description: >
+          Tableau Last Week End display string over curr_week_end.
+        dimension:
+          type: categorical
+          label: Last Week End
+
+      - name: gmvd90
+        description: >
+          Pre-aggregated sum(gmv) at (dt, score_tier, country, bd_rep)
+          within the extract lookback (Tableau GMV).
+
+      - name: num_ordersd90
+        description: >
+          Pre-aggregated sum(num_orders) at extract grain (Tableau Orders).
+
+      - name: impressions_d90
+        description: >
+          Pre-aggregated sum(impressions) at extract grain (Tableau Impressions).
+
+      - name: atc_d90
+        description: >
+          Pre-aggregated sum(atc_all) at extract grain (Tableau ATC).
+
+      - name: active_mids_sale_d90
+        description: >
+          count(distinct merchant_id) with active_past_sale_d90 = 'true' on
+          the latest merchant_mqs_logging datestr, keyed by score_tier /
+          bd_rep / country (Tableau MID Count). Zero on non-latest dt rows.
+
+      - name: cur_week_gmv
+        description: >
+          Sum of gmv for activity days in [curr_week_start, curr_week_start+7).
+
+      - name: cur_week_num_orders
+        description: >
+          Sum of num_orders in the last complete week window.
+
+      - name: cur_week_impressions
+        description: >
+          Sum of impressions in the last complete week window.
+
+      - name: cur_week_num_atc
+        description: >
+          Sum of atc_all in the last complete week window.
+
+      - name: cur_week_num_days
+        description: >
+          count(distinct a.dt) in the last complete week window at extract
+          grain (0 or 1 per row given join a.dt = b.datestr).
+
+      - name: prev_week_gmv
+        description: >
+          Sum of gmv for activity days in the prior complete week window.
+
+      - name: prev_week_num_orders
+        description: >
+          Sum of num_orders in the prior complete week window.
+
+      - name: prev_week_impressions
+        description: >
+          Sum of impressions in the prior complete week window.
+
+      - name: prev_week_atc
+        description: >
+          Sum of atc_all in the prior complete week window.
+
+      - name: prev_week_num_days
+        description: >
+          count(distinct a.dt) in the prior complete week window at extract
+          grain.
+
+    metrics:
+      - name: gmv
+        type: simple
+        label: GMV
+        description: Sum of pre-aggregated gmvd90 at view grain.
+        agg: sum
+        expr: gmvd90
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: Orders
+        description: Sum of pre-aggregated num_ordersd90 at view grain.
+        agg: sum
+        expr: num_ordersd90
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: Sum of pre-aggregated impressions_d90 at view grain.
+        agg: sum
+        expr: impressions_d90
+        fill_nulls_with: 0
+
+      - name: atc
+        type: simple
+        label: ATC
+        description: Sum of pre-aggregated atc_d90 at view grain.
+        agg: sum
+        expr: atc_d90
+        fill_nulls_with: 0
+
+      - name: mid_count
+        type: simple
+        label: MID Count
+        description: >
+          Sum of pre-aggregated active_mids_sale_d90 (non-zero on latest
+          datestr rows only).
+        agg: sum
+        expr: active_mids_sale_d90
+        fill_nulls_with: 0
+
+      - name: cur_week_gmv
+        type: simple
+        label: cur_week_gmv
+        description: Sum of pre-aggregated last-week GMV.
+        agg: sum
+        expr: cur_week_gmv
+        fill_nulls_with: 0
+
+      - name: cur_week_num_orders
+        type: simple
+        label: cur_week_num_orders
+        description: Sum of pre-aggregated last-week orders.
+        agg: sum
+        expr: cur_week_num_orders
+        fill_nulls_with: 0
+
+      - name: cur_week_impressions
+        type: simple
+        label: cur_week_impressions
+        description: Sum of pre-aggregated last-week impressions.
+        agg: sum
+        expr: cur_week_impressions
+        fill_nulls_with: 0
+
+      - name: cur_week_num_atc
+        type: simple
+        label: cur_week_num_atc
+        description: Sum of pre-aggregated last-week ATC.
+        agg: sum
+        expr: cur_week_num_atc
+        fill_nulls_with: 0
+
+      - name: cur_week_num_days
+        type: simple
+        label: cur_week_num_days
+        description: Sum of pre-aggregated last-week distinct day counts.
+        agg: sum
+        expr: cur_week_num_days
+        fill_nulls_with: 0
+
+      - name: prev_week_gmv
+        type: simple
+        label: prev_week_gmv
+        description: Sum of pre-aggregated prior-week GMV.
+        agg: sum
+        expr: prev_week_gmv
+        fill_nulls_with: 0
+
+      - name: prev_week_num_orders
+        type: simple
+        label: prev_week_num_orders
+        description: Sum of pre-aggregated prior-week orders.
+        agg: sum
+        expr: prev_week_num_orders
+        fill_nulls_with: 0
+
+      - name: prev_week_impressions
+        type: simple
+        label: prev_week_impressions
+        description: Sum of pre-aggregated prior-week impressions.
+        agg: sum
+        expr: prev_week_impressions
+        fill_nulls_with: 0
+
+      - name: prev_week_atc
+        type: simple
+        label: prev_week_atc
+        description: Sum of pre-aggregated prior-week ATC.
+        agg: sum
+        expr: prev_week_atc
+        fill_nulls_with: 0
+
+      - name: prev_week_num_days
+        type: simple
+        label: prev_week_num_days
+        description: Sum of pre-aggregated prior-week distinct day counts.
+        agg: sum
+        expr: prev_week_num_days
+        fill_nulls_with: 0
+
+      - name: last_week_platform_gmv
+        type: simple
+        label: "Last Week Platform GMV "
+        description: SUM(cur_week_gmv) — same expr as cur_week_gmv metric.
+        agg: sum
+        expr: cur_week_gmv
+        fill_nulls_with: 0
+
+      - name: last_week_platform_orders
+        type: simple
+        label: Last Week Platform Orders
+        description: SUM(cur_week_num_orders).
+        agg: sum
+        expr: cur_week_num_orders
+        fill_nulls_with: 0
+
+      - name: last_week_platform_atc
+        type: simple
+        label: Last Week Platform ATC
+        description: SUM(cur_week_num_atc).
+        agg: sum
+        expr: cur_week_num_atc
+        fill_nulls_with: 0
+
+      - name: last_week_q_gmv
+        type: simple
+        label: Last Week qGMV
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, cur_week_gmv, 0)).
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then cur_week_gmv else 0 end"
+        fill_nulls_with: 0
+
+      - name: last_week_q_orders
+        type: simple
+        label: Last Week qOrders
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, cur_week_num_orders, 0)).
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then cur_week_num_orders else 0 end"
+        fill_nulls_with: 0
+
+      - name: last_week_q_atc
+        type: simple
+        label: Last Week qATC
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, cur_week_num_atc, 0)).
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then cur_week_num_atc else 0 end"
+        fill_nulls_with: 0
+
+      - name: last_week_q_impressions
+        type: simple
+        label: Last Week qImpressions
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, cur_week_impressions, 0)) —
+          helper for qSoV metrics.
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then cur_week_impressions else 0 end"
+        fill_nulls_with: 0
+
+      - name: prev_week_q_gmv
+        type: simple
+        label: Prev Week qGMV
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, prev_week_gmv, 0)) — helper
+          for qGMV WoW.
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then prev_week_gmv else 0 end"
+        fill_nulls_with: 0
+
+      - name: prev_week_q_orders
+        type: simple
+        label: Prev Week qOrders
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, prev_week_num_orders, 0)) —
+          helper for qOrders WoW.
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then prev_week_num_orders else 0 end"
+        fill_nulls_with: 0
+
+      - name: prev_week_q_atc
+        type: simple
+        label: Prev Week qATC
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, prev_week_atc, 0)) — helper
+          for qATC WoW.
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then prev_week_atc else 0 end"
+        fill_nulls_with: 0
+
+      - name: prev_week_q_impressions
+        type: simple
+        label: Prev Week qImpressions
+        description: >
+          SUM(IIF(score_tier in Platinum|Gold, prev_week_impressions, 0)) —
+          helper for qSoV WoW.
+        agg: sum
+        expr: "case when score_tier in ('Platinum', 'Gold') then prev_week_impressions else 0 end"
+        fill_nulls_with: 0
+
+      - name: aov
+        type: ratio
+        label: AOV
+        description: sum(gmvd90) / sum(num_ordersd90).
+        numerator: gmv
+        denominator: orders
+
+      - name: rpm
+        type: derived
+        label: RPM
+        description: 1000 * sum(gmvd90) / sum(impressions_d90).
+        expr: 1000.0 * gmv / nullif(impressions, 0)
+        input_metrics:
+          - name: gmv
+          - name: impressions
+
+      - name: platform_gmv_wow
+        type: derived
+        label: " Platform GMV WoW "
+        description: SUM(cur_week_gmv) / SUM(prev_week_gmv) - 1.
+        expr: cur_week_gmv * 1.0 / nullif(prev_week_gmv, 0) - 1
+        input_metrics:
+          - name: cur_week_gmv
+          - name: prev_week_gmv
+
+      - name: platform_orders_wow
+        type: derived
+        label: " Platform Orders WoW "
+        description: SUM(cur_week_num_orders) / SUM(prev_week_num_orders) - 1.
+        expr: cur_week_num_orders * 1.0 / nullif(prev_week_num_orders, 0) - 1
+        input_metrics:
+          - name: cur_week_num_orders
+          - name: prev_week_num_orders
+
+      - name: platform_atc_wow
+        type: derived
+        label: " Platform ATC WoW"
+        description: SUM(cur_week_num_atc) / SUM(prev_week_atc) - 1.
+        expr: cur_week_num_atc * 1.0 / nullif(prev_week_atc, 0) - 1
+        input_metrics:
+          - name: cur_week_num_atc
+          - name: prev_week_atc
+
+      - name: last_week_platform_sov_pct
+        type: ratio
+        label: Last Week Platform SoV %
+        description: >
+          Catalog SUM(cur_week_impressions)/SUM(cur_week_impressions) —
+          tautological (always 1 when non-null); preserved for field parity.
+        numerator: cur_week_impressions
+        denominator: cur_week_impressions
+
+      - name: platform_sov_wow
+        type: derived
+        label: " Platform SoV WoW "
+        description: >
+          Catalog SUM(cur)/SUM(cur) - SUM(prev)/SUM(prev) — tautological
+          (always 0 when both non-null); preserved for field parity.
+        expr: >
+          cur_week_impressions * 1.0 / nullif(cur_week_impressions, 0)
+          - prev_week_impressions * 1.0 / nullif(prev_week_impressions, 0)
+        input_metrics:
+          - name: cur_week_impressions
+          - name: prev_week_impressions
+
+      - name: last_week_q_sov_pct
+        type: ratio
+        label: Last Week qSoV %
+        description: >
+          SUM(IIF(Platinum|Gold, cur_week_impressions, 0)) /
+          SUM(cur_week_impressions).
+        numerator: last_week_q_impressions
+        denominator: cur_week_impressions
+
+      - name: q_gmv_wow
+        type: derived
+        label: qGMV WoW
+        description: >
+          SUM(IIF(..., cur_week_gmv, 0)) / SUM(IIF(..., prev_week_gmv, 0)) - 1.
+        expr: last_week_q_gmv * 1.0 / nullif(prev_week_q_gmv, 0) - 1
+        input_metrics:
+          - name: last_week_q_gmv
+          - name: prev_week_q_gmv
+
+      - name: q_orders_wow
+        type: derived
+        label: qOrders WoW
+        description: >
+          SUM(IIF(..., cur_week_num_orders, 0)) /
+          SUM(IIF(..., prev_week_num_orders, 0)) - 1.
+        expr: last_week_q_orders * 1.0 / nullif(prev_week_q_orders, 0) - 1
+        input_metrics:
+          - name: last_week_q_orders
+          - name: prev_week_q_orders
+
+      - name: q_atc_wow
+        type: derived
+        label: qATC WoW
+        description: >
+          SUM(IIF(..., cur_week_num_atc, 0)) /
+          SUM(IIF(..., prev_week_atc, 0)) - 1.
+        expr: last_week_q_atc * 1.0 / nullif(prev_week_q_atc, 0) - 1
+        input_metrics:
+          - name: last_week_q_atc
+          - name: prev_week_q_atc
+
+      - name: q_sov_wow
+        type: derived
+        label: qSoV WoW
+        description: >
+          (q_impressions_cur / impressions_cur) -
+          (q_impressions_prev / impressions_prev).
+        expr: >
+          last_week_q_impressions * 1.0 / nullif(cur_week_impressions, 0)
+          - prev_week_q_impressions * 1.0 / nullif(prev_week_impressions, 0)
+        input_metrics:
+          - name: last_week_q_impressions
+          - name: cur_week_impressions
+          - name: prev_week_q_impressions
+          - name: prev_week_impressions

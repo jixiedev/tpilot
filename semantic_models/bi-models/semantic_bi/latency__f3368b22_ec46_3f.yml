@@ -1,0 +1,139 @@
+version: 2
+
+models:
+  - name: latency__f3368b22_ec46_3f
+    description: >
+      Latency logical view for Relevancy / [Stage] Zima Blue Page and
+      Collection Statistics. Grain is one row per UTC hour-bucket ×
+      request_type × identity (page_code or collection_handle) ×
+      page_version, with approx_percentile response_latency p90/p95/p99 at
+      that grain. Implements Tableau Custom SQL over
+      gateway_requests_clean via ref(); does not rewrite the physical model.
+    config:
+      meta:
+        tableau:
+          project: Relevancy
+          workbook: "[Stage] Zima Blue Page and Collection Statistics"
+          view: latency
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,6c38293d-e10b-94c2-5b65-47021dae0a63,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/relevancy/stage_zima_blue_page_and_collection_statistics/latency__f3368b22_ec46_3f.json
+          physical_tables:
+            - zima_blue.gateway_requests_clean
+          hive_models:
+            - gateway_requests_clean
+        timezone: UTC
+        usage: >
+          Pre-aggregated page/collection latency percentiles. Filter
+          metric_time / datetime (and apply the Tableau extract window
+          dt >= 2023-09-01 at query time via the upstream partition).
+          Example group-by: datetime, request_type, identity, page_version.
+          Averaging percentile_* across groups is not a true pooled
+          percentile (same limitation as rolling up the Tableau extract).
+        query_time_filters:
+          - "dt >= '2023-09-01' (Tableau extract window; not baked into the view)"
+        query_time_group_by:
+          - datetime
+          - request_type
+          - identity
+          - page_version
+        parity_notes:
+          - "Omitted dt >= '2023-09-01' (extract lookback) as query-time."
+          - "datetime uses gateway_requests_clean.hour_start_utc (same date_add('hour', hr, cast(dt as timestamp)) as view.sql)."
+          - "identity uses gateway_requests_clean.request_identity (same COALESCE(page_code, collection_handle))."
+          - "percentile_90/95/99 are pre-aggregated approx_percentile columns; MetricFlow cannot reproduce approx_percentile — metrics use agg average on the pre-aggregated values."
+          - "Project time spine is day; datetime is hour grain — MetricFlow may roll hour buckets to day via metric_time."
+    semantic_model:
+      enabled: true
+      name: latency_f3368b22_ec46_3f
+    agg_time_dimension: datetime
+
+    columns:
+      - name: latency_row_id
+        description: >
+          Surrogate primary key, datetime|request_type|identity|page_version.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: latency_row
+          description: >
+            One page/collection latency percentile slice for a UTC hour
+            bucket.
+
+      - name: datetime
+        description: >
+          UTC hour-bucket start from date_add('hour', hr, cast(dt as
+          timestamp)) — the Custom SQL group-by time key. True grain is hour.
+        granularity: hour
+        dimension:
+          type: time
+          label: datetime
+
+      - name: request_type
+        description: >
+          Business request classification: page or collection (from
+          gateway_requests_clean.request_type).
+        dimension:
+          type: categorical
+          label: request_type
+
+      - name: identity
+        description: >
+          COALESCE(page_code, collection_handle) — page code or collection
+          handle identity for the request.
+        dimension:
+          type: categorical
+          label: identity
+
+      - name: page_version
+        description: >
+          CMS page version id for page requests; NULL for collection rows.
+        dimension:
+          type: categorical
+          label: page_version
+
+      - name: percentile_90
+        description: >
+          Pre-aggregated approx_percentile(response_latency, 0.9) at
+          datetime × request_type × identity × page_version.
+
+      - name: percentile_95
+        description: >
+          Pre-aggregated approx_percentile(response_latency, 0.95) at
+          datetime × request_type × identity × page_version.
+
+      - name: percentile_99
+        description: >
+          Pre-aggregated approx_percentile(response_latency, 0.99) at
+          datetime × request_type × identity × page_version.
+
+    metrics:
+      - name: percentile_90
+        type: simple
+        label: percentile_90
+        description: >
+          Pre-aggregated approx p90 of response_latency at datetime ×
+          request_type × identity × page_version. Averaging across groups
+          is not a true pooled percentile (Tableau extract behavior).
+        agg: average
+        expr: percentile_90
+
+      - name: percentile_95
+        type: simple
+        label: percentile_95
+        description: >
+          Pre-aggregated approx p95 of response_latency at datetime ×
+          request_type × identity × page_version. Averaging across groups
+          is not a true pooled percentile (Tableau extract behavior).
+        agg: average
+        expr: percentile_95
+
+      - name: percentile_99
+        type: simple
+        label: percentile_99
+        description: >
+          Pre-aggregated approx p99 of response_latency at datetime ×
+          request_type × identity × page_version. Averaging across groups
+          is not a true pooled percentile (Tableau extract behavior).
+        agg: average
+        expr: percentile_99

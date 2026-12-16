@@ -1,0 +1,502 @@
+version: 2
+
+models:
+  - name: audit__93b98736_b3a7_c8
+    description: >
+      Tableau Custom SQL datasource for Accounting /
+      Daily Revenue Summary Tahoe (1) / custom_sql_query. Pre-aggregated daily
+      revenue audit rollup from analytics.daily_rev_tahoe with DP / FRS /
+      WishX / uni-inventory flags via LEFT JOINs to pricing info,
+      fact_trans_detail (hedge rate + tracking), free_and_flat_rate_shipping,
+      and wms_outbound_order_dump_cn_mongo. Grain is order_approved_day ×
+      country × flag dimensions; MetricFlow SUM of measure columns matches
+      Tableau rollups within that grain.
+    config:
+      meta:
+        tableau:
+          project: Accounting
+          workbook: Daily Revenue Summary Tahoe (1)
+          view: custom_sql_query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b4232bf0-7137-73b5-2aa5-96b15a058d81,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/accounting/daily_revenue_summary_tahoe_1/audit__93b98736_b3a7_c8.json
+          physical_tables:
+            - analytics.daily_rev_tahoe
+            - sweeper.commerce_transaction_pricing_info
+            - sweeper.free_and_flat_rate_shipping
+            - wish.fact_trans_detail
+            - wishwms.wms_outbound_order_dump_cn_mongo
+          hive_models:
+            - daily_rev_tahoe
+            - commerce_transaction_pricing_info
+            - free_and_flat_rate_shipping
+            - fact_trans_detail
+            - wms_outbound_order_dump_cn_mongo
+        timezone: America/Los_Angeles
+        grain: >
+          One row per order_approved_day × country_code × lqd_flag ×
+          dp_flag × wish_owned × is_wishx × cancelretry_ind × is_bnpl ×
+          is_self_inv × is_frs × uni_inventory after LEFT JOINs and
+          GROUP BY. Measures are pre-aggregated at that grain.
+        usage: >
+          Example group-by: metric_time__day (order_approved_day),
+          country_code, dp_flag, is_wishx, is_self_inv, is_frs,
+          uni_inventory, wish_owned, lqd_flag, cancelretry_ind, is_bnpl.
+          Pre-aggregated measures: SUM across days matches Tableau SUM on
+          the extract (num_orders / num_transactions are sums of daily
+          distinct counts, not true multi-day distinct). Prefer take_rate
+          (ratio) over sales_take_rate (row-grain take_rate column) when
+          rolling up. Apply extract windows at query time
+          (see query_time_filters).
+        query_time_filters:
+          - "daily_rev_tahoe.dt >= date_add('month', -9, current_date)"
+          - "commerce_transaction_pricing_info.dt >= date_add('month', -9, current_date)"
+          - "fact_trans_detail.dt >= date_add('month', -9, current_date)"
+          - "order_approved_day >= date_add('month', -5, current_date)"
+        query_time_group_by:
+          - order_approved_day
+          - country_code
+          - dp_flag
+          - lqd_flag
+          - wish_owned
+          - is_wishx
+          - is_self_inv
+          - is_frs
+          - uni_inventory
+          - cancelretry_ind
+          - is_bnpl
+        parity_notes:
+          - "Extract lookbacks (-9m dt on joins/fact, -5m order_approved_day) left as query-time filters."
+          - "WMS LEFT JOIN uses tracking_number (Hive wrapper already extracts logistics JSON) with regexp_extract for uni_inventory and join key."
+          - "Multiple WMS matches per tracking_id (and multi-dt snapshots) can fan out line rows before GROUP BY (same as view.sql)."
+          - "FRS subquery groups by (c_transaction_id, variation_id, order_flat_rate_qualified); multiple qualified values can still fan out."
+          - "COALESCE(tax_cost, 00) typo in view.sql normalized to COALESCE(tax_cost, 0)."
+          - "order_approved_day cast to date (view.sql emits '%Y-%m-%d' varchar); granularity day."
+          - "lqd_flag is constant 'Non-LQD' (no LQD population in this Custom SQL)."
+          - "sales_take_rate SUMs the precomputed take_rate column (valid at view grain only); take_rate ratio recomputes correctly on rollup."
+          - "Pre-aggregated Custom SQL: metrics SUM view columns; do not re-count distinct at query time."
+    semantic_model:
+      enabled: true
+      name: audit_93b98736_b3a7_c8
+    agg_time_dimension: order_approved_day
+
+    columns:
+      - name: audit_row_id
+        description: >
+          Surrogate primary key for one view-grain row — concat of
+          order_approved_day and all flag / country dimensions.
+        entity:
+          type: primary
+          name: audit_row
+          description: >
+            One daily revenue audit summary row at the Custom SQL grain.
+
+      - name: order_approved_day
+        description: >
+          Pacific calendar date of order approval from order_approved_time
+          (America/Los_Angeles). Day grain; default metric time.
+        granularity: day
+        dimension:
+          type: time
+          label: Order Approved Day
+
+      - name: country_code
+        description: Buyer / billing country code.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: lqd_flag
+        description: Constant 'Non-LQD' in this Custom SQL extract.
+        dimension:
+          type: categorical
+          label: LQD Flag
+
+      - name: dp_flag
+        description: >
+          'Non DP' when pricing skip_price_increases = 'true', else 'DP'
+          (NULL skip treated as DP, matching view.sql).
+        dimension:
+          type: categorical
+          label: DP Flag
+
+      - name: wish_owned
+        description: is_wish_owned from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: wish_owned
+
+      - name: is_wishx
+        description: >
+          Merchant cohort label — Inventory / Wish Blue / Wish Chain /
+          Brands / Self Inv (NULL when merchant_id not in any list).
+        dimension:
+          type: categorical
+          label: is_wishx
+
+      - name: cancelretry_ind
+        description: Cancel-retry indicator from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: cancelretry_ind
+
+      - name: is_bnpl
+        description: Buy-now-pay-later flag from daily_rev_tahoe.
+        dimension:
+          type: categorical
+          label: is_bnpl
+
+      - name: is_self_inv
+        description: >
+          'yes' when merchant_id is in the WishX / Blue / Chain / Brands /
+          Self Inv lists; else 'no'.
+        dimension:
+          type: categorical
+          label: Is Self Inventory?
+
+      - name: is_frs
+        description: >
+          'yes' when order_flat_rate_qualified = 1 from FRS join; else 'no'.
+        dimension:
+          type: categorical
+          label: is_frs
+
+      - name: uni_inventory
+        description: >
+          'yes' when WMS tracking_number matches regexp [A-Z]+\\d+[A-Z]+;
+          else 'no'.
+        dimension:
+          type: categorical
+          label: uni_inventory
+
+      - name: num_transactions
+        description: >
+          Pre-aggregated count(distinct transaction_id) at view grain.
+
+      - name: num_orders
+        description: >
+          Pre-aggregated count(distinct order_id) at view grain.
+
+      - name: gross_gmv
+        description: >
+          Pre-aggregated sum of price + shipping + tax + flat_rate_shipping
+          before promotions.
+
+      - name: giftcard
+        description: Pre-aggregated sum(giftcard_amount).
+
+      - name: discounts
+        description: Pre-aggregated sum(discount_amount).
+
+      - name: net_gmv
+        description: Pre-aggregated sum(net_amount).
+
+      - name: localized_merchant_eat_cost_amount
+        description: Pre-aggregated sum(localized_merchant_eat_cost_amount).
+
+      - name: paid_merchant_usd
+        description: Pre-aggregated sum(paid_merchant_usd).
+
+      - name: merchant_eat_cost_in_usd
+        description: Pre-aggregated sum(merchant_eat_cost_amount_usd).
+
+      - name: tax_cost
+        description: >
+          Pre-aggregated sum(coalesce(tax_cost,0) + coalesce(tbd_remit_amount,0)).
+
+      - name: merchant_tax_paid_usd
+        description: Pre-aggregated sum(merchant_tax_paid_usd).
+
+      - name: merchant_tax_merch_eat_usd
+        description: Pre-aggregated sum(merchant_tax_merch_eat_usd).
+
+      - name: merchant_tax_merch_eat
+        description: Pre-aggregated sum(localized_merchant_tax_merch_eat).
+
+      - name: orig_full_cost_no_rebate
+        description: Pre-aggregated sum(original_full_cost_no_rebate_usd).
+
+      - name: full_cost_no_rebate
+        description: >
+          Pre-aggregated sum(coalesce(merchant_cost,0) +
+          coalesce(merchant_shipping_cost,0)).
+
+      - name: price_gmv
+        description: Pre-aggregated sum(price_before_promotions).
+
+      - name: shipping_gmv
+        description: Pre-aggregated sum(shipping_before_promotions).
+
+      - name: tax_flat_rate_shipping_gmv
+        description: >
+          Pre-aggregated sum(coalesce(tax_amount,0) +
+          coalesce(flat_rate_shipping,0)).
+
+      - name: merchant_price
+        description: Pre-aggregated sum(merchant_price * quantity).
+
+      - name: merchant_shipping
+        description: Pre-aggregated sum(merchant_shipping * quantity).
+
+      - name: merchant_eat_cost_in_usd_hedge
+        description: >
+          Pre-aggregated hedge-adjusted merchant eat cost (localized ×
+          hedged FX when present, else merchant_eat_cost_amount_usd).
+
+      - name: paid_merchant_usd_hedge
+        description: >
+          Pre-aggregated hedge-adjusted paid merchant (localized × hedged
+          FX when present, else paid_merchant_usd).
+
+      - name: commission_revenue
+        description: >
+          Row-grain commission = net_gmv - paid_merchant_usd -
+          merchant_eat_cost_in_usd - tax_cost - merchant_tax_paid_usd -
+          merchant_tax_merch_eat_usd (nulls coalesced to 0).
+
+      - name: take_rate
+        description: >
+          Row-grain take rate = commission_revenue / net_gmv (0 when
+          net_gmv = 0). Prefer the take_rate ratio metric on rollup.
+
+    metrics:
+      - name: avg_order_value
+        type: ratio
+        label: Avg Order Value
+        description: SUM(net_gmv) / SUM(num_orders).
+        numerator: net_gmv
+        denominator: num_orders
+
+      - name: avg_txn_value
+        type: ratio
+        label: Avg Txn Value
+        description: SUM(net_gmv) / SUM(num_transactions).
+        numerator: net_gmv
+        denominator: num_transactions
+
+      - name: commission_revenue
+        type: simple
+        label: Commission Revenue
+        description: >
+          Sum of pre-aggregated commission_revenue at the queried grain
+          (additive across rollups).
+        agg: sum
+        expr: commission_revenue
+        fill_nulls_with: 0
+
+      - name: gross_gmv
+        type: simple
+        label: Gross GMV
+        description: Sum of pre-aggregated gross_gmv at the queried grain.
+        agg: sum
+        expr: gross_gmv
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_in_usd
+        type: simple
+        label: Merchant Eat Cost
+        description: >
+          Sum of pre-aggregated merchant_eat_cost_amount_usd at the
+          queried grain.
+        agg: sum
+        expr: merchant_eat_cost_in_usd
+        fill_nulls_with: 0
+
+      - name: net_gmv
+        type: simple
+        label: Net GMV
+        description: Sum of pre-aggregated net_amount at the queried grain.
+        agg: sum
+        expr: net_gmv
+        fill_nulls_with: 0
+
+      - name: paid_merchant_usd
+        type: simple
+        label: Paid Merchant
+        description: Sum of pre-aggregated paid_merchant_usd at the queried grain.
+        agg: sum
+        expr: paid_merchant_usd
+        fill_nulls_with: 0
+
+      - name: sales_take_rate
+        type: simple
+        label: Sales Take Rate
+        description: >
+          Sum of the precomputed take_rate column. Valid at the view grain
+          only; use take_rate (ratio) when rolling up across days/dims.
+        agg: sum
+        expr: take_rate
+
+      - name: take_rate_numerator
+        type: simple
+        label: Take Rate Numerator
+        description: >
+          Internal helper — SUM(net_gmv - paid_merchant - MEC - tax
+          components) matching Tableau Take Rate formula numerator.
+        agg: sum
+        expr: >
+          net_gmv - paid_merchant_usd - merchant_eat_cost_in_usd - tax_cost
+          - merchant_tax_paid_usd - merchant_tax_merch_eat_usd
+
+      - name: take_rate
+        type: ratio
+        label: Take Rate
+        description: >
+          SUM(net_gmv - paid_merchant_usd - merchant_eat_cost_in_usd -
+          tax_cost - merchant_tax_paid_usd - merchant_tax_merch_eat_usd)
+          / SUM(net_gmv).
+        numerator: take_rate_numerator
+        denominator: net_gmv
+
+      - name: num_orders
+        type: simple
+        label: Total Orders
+        description: >
+          Sum of pre-aggregated count(distinct order_id). Across days =
+          sum of daily distincts, not true multi-day distinct.
+        agg: sum
+        expr: num_orders
+        fill_nulls_with: 0
+
+      - name: num_transactions
+        type: simple
+        label: Total Txn
+        description: >
+          Sum of pre-aggregated count(distinct transaction_id). Across
+          days = sum of daily distincts, not true multi-day distinct.
+        agg: sum
+        expr: num_transactions
+        fill_nulls_with: 0
+
+      - name: discounts
+        type: simple
+        label: discounts
+        description: Sum of pre-aggregated discount_amount at the queried grain.
+        agg: sum
+        expr: discounts
+        fill_nulls_with: 0
+
+      - name: full_cost_no_rebate
+        type: simple
+        label: full_cost_no_rebate
+        description: >
+          Sum of pre-aggregated merchant_cost + merchant_shipping_cost.
+        agg: sum
+        expr: full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: giftcard
+        type: simple
+        label: giftcard
+        description: Sum of pre-aggregated giftcard_amount at the queried grain.
+        agg: sum
+        expr: giftcard
+        fill_nulls_with: 0
+
+      - name: localized_merchant_eat_cost_amount
+        type: simple
+        label: localized_merchant_eat_cost_amount
+        description: >
+          Sum of pre-aggregated localized_merchant_eat_cost_amount.
+        agg: sum
+        expr: localized_merchant_eat_cost_amount
+        fill_nulls_with: 0
+
+      - name: merchant_eat_cost_in_usd_hedge
+        type: simple
+        label: merchant_eat_cost_in_usd_hedge
+        description: Sum of pre-aggregated hedge-adjusted merchant eat cost.
+        agg: sum
+        expr: merchant_eat_cost_in_usd_hedge
+        fill_nulls_with: 0
+
+      - name: merchant_price
+        type: simple
+        label: merchant_price
+        description: Sum of pre-aggregated merchant_price * quantity.
+        agg: sum
+        expr: merchant_price
+        fill_nulls_with: 0
+
+      - name: merchant_shipping
+        type: simple
+        label: merchant_shipping
+        description: Sum of pre-aggregated merchant_shipping * quantity.
+        agg: sum
+        expr: merchant_shipping
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat
+        type: simple
+        label: merchant_tax_merch_eat
+        description: >
+          Sum of pre-aggregated localized_merchant_tax_merch_eat.
+        agg: sum
+        expr: merchant_tax_merch_eat
+        fill_nulls_with: 0
+
+      - name: merchant_tax_merch_eat_usd
+        type: simple
+        label: merchant_tax_merch_eat_usd
+        description: Sum of pre-aggregated merchant_tax_merch_eat_usd.
+        agg: sum
+        expr: merchant_tax_merch_eat_usd
+        fill_nulls_with: 0
+
+      - name: merchant_tax_paid_usd
+        type: simple
+        label: merchant_tax_paid_usd
+        description: Sum of pre-aggregated merchant_tax_paid_usd.
+        agg: sum
+        expr: merchant_tax_paid_usd
+        fill_nulls_with: 0
+
+      - name: orig_full_cost_no_rebate
+        type: simple
+        label: orig_full_cost_no_rebate
+        description: >
+          Sum of pre-aggregated original_full_cost_no_rebate_usd.
+        agg: sum
+        expr: orig_full_cost_no_rebate
+        fill_nulls_with: 0
+
+      - name: paid_merchant_usd_hedge
+        type: simple
+        label: paid_merchant_usd_hedge
+        description: Sum of pre-aggregated hedge-adjusted paid merchant.
+        agg: sum
+        expr: paid_merchant_usd_hedge
+        fill_nulls_with: 0
+
+      - name: price_gmv
+        type: simple
+        label: price_gmv
+        description: Sum of pre-aggregated price_before_promotions.
+        agg: sum
+        expr: price_gmv
+        fill_nulls_with: 0
+
+      - name: shipping_gmv
+        type: simple
+        label: shipping_gmv
+        description: Sum of pre-aggregated shipping_before_promotions.
+        agg: sum
+        expr: shipping_gmv
+        fill_nulls_with: 0
+
+      - name: tax_cost
+        type: simple
+        label: tax_cost
+        description: >
+          Sum of pre-aggregated tax_cost + tbd_remit_amount.
+        agg: sum
+        expr: tax_cost
+        fill_nulls_with: 0
+
+      - name: tax_flat_rate_shipping_gmv
+        type: simple
+        label: tax_flat_rate_shipping_gmv
+        description: >
+          Sum of pre-aggregated tax_amount + flat_rate_shipping.
+        agg: sum
+        expr: tax_flat_rate_shipping_gmv
+        fill_nulls_with: 0

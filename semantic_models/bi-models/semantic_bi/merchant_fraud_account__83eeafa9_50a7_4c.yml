@@ -1,0 +1,174 @@
+version: 2
+
+models:
+  - name: merchant_fraud_account__83eeafa9_50a7_4c
+    description: >
+      Merchant fraud account GMV-at-ban and ledger balance for Tableau Merchant
+      Risk / Merchant Risk / Custom SQL Query. Logical view over
+      risk_datamart.flagged_fraud, wish.fact_trans_detail (31-day GMV window),
+      sweeper.mps_ledger_service_ledger_account_balance_snapshot (T-1 CONFIRMED
+      balance), and core_data.dim_currency_conversion_rate (T-2 SPOT FX). Grain
+      matches the catalog Custom SQL: one row per (merchant_id, timestamp_added).
+    config:
+      meta:
+        tableau:
+          project: Merchant Risk
+          workbook: Merchant Risk
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,ec637a08-4c1c-cc22-5060-eafcab5e54f3,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchant_risk/merchant_risk/merchant_fraud_account__83eeafa9_50a7_4c.json
+          physical_tables:
+            - core_data.dim_currency_conversion_rate
+            - risk_datamart.flagged_fraud
+            - sweeper.mps_ledger_service_ledger_account_balance_snapshot
+            - wish.fact_trans_detail
+          hive_models:
+            - dim_currency_conversion_rate
+            - flagged_fraud
+            - mps_ledger_service_ledger_account_balance_snapshot
+            - fact_trans_detail
+        grain: >
+          One row per (merchant_id, flag timestamp_added). new_frauds is the
+          count of flagged_fraud rows sharing that timestamp_added; past_180_days
+          is derived from the flag calendar date; gmv_30d is SUM of
+          fact_trans_detail.gmv for orders in [timestamp_added - 31d,
+          timestamp_added]; balance_when_banned is MAX of FX-converted T-1
+          CONFIRMED ledger balance per merchant.
+        usage: >
+          Group by metric_time__day (flag_date) plus merchant_id,
+          past_180_days, and optionally timestamp_added / new_frauds.
+          gmv_30d and balance_when_banned are pre-aggregated at this grain —
+          sum across merchants is additive for GMV; balance and new_frauds are
+          not additive across merchants on the same flag day (new_frauds repeats
+          the day-level count on every merchant row).
+        query_time_group_by:
+          - flag_date
+          - merchant_id
+          - past_180_days
+          - timestamp_added
+        parity_notes:
+          - >
+            view.sql selects f.merchant_id from the LEFT JOIN fact aggregate,
+            which nulls merchant_id when no GMV falls in the 31-day window.
+            This model uses recent_frauds.merchant_id so every fraud flag row
+            keeps its merchant key.
+          - >
+            view.sql joins ledger balance on f.merchant_id; this model joins on
+            recent_frauds.merchant_id so balance_when_banned populates for fraud
+            merchants even when GMV is unmatched.
+          - >
+            Preserved fact_trans_detail dt >= date '2021-11-01' partition prune
+            from view.sql (not treated as a removable extract window).
+          - >
+            Preserved rolling as-of filters: ledger created_time date = T-1,
+            FX dt = T-2 and rate_type = 1 (SPOT), balance_type = 'CONFIRMED'.
+          - >
+            Preserved 31*86400 second GMV lookback relative to timestamp_added
+            and past_180_days CASE ('y'/'n').
+          - >
+            flag_date = cast(from_unixtime(timestamp_added) as date) added as
+            MetricFlow agg_time_dimension (day grain); catalog timestamp_added
+            remains the unix-second dimension from view.sql.
+          - >
+            new_frauds is in the Custom SQL GROUP BY (pre-aggregated day count
+            repeated per merchant). Metric uses agg max so day-level rollups
+            keep the count; summing across merchants would overcount.
+    semantic_model:
+      enabled: true
+      name: merchant_fraud_account_83eeafa9_50a7_4c
+    agg_time_dimension: flag_date
+
+    columns:
+      - name: merchant_fraud_account_id
+        description: >
+          Surrogate primary key — merchant_id|timestamp_added (unix). One fraud
+          flag merchant × capture-day row in this view.
+        data_tests:
+          - not_null
+        entity:
+          type: primary
+          name: merchant_fraud_account
+          description: >
+            One merchant fraud-flag account row at (merchant_id, timestamp_added).
+
+      - name: merchant_id
+        description: >
+          Wish merchant ObjectId from flagged_fraud. Catalog dimension
+          merchant_id.
+        dimension:
+          type: categorical
+          label: merchant_id
+
+      - name: timestamp_added
+        description: >
+          Unix seconds of cast(date_added as date) from flagged_fraud
+          (to_unixtime). Catalog dimension; join / filter key matching view.sql.
+          Use flag_date for MetricFlow metric_time.
+        dimension:
+          type: categorical
+          label: timestamp_added
+
+      - name: flag_date
+        description: >
+          Calendar date of the fraud flag —
+          cast(from_unixtime(timestamp_added) as date). Default metric time;
+          day grain matches to_unixtime(cast(date_added as date)).
+        granularity: day
+        dimension:
+          type: time
+          label: flag_date
+
+      - name: past_180_days
+        description: >
+          'y' when flag calendar date <= current_date - 180 days, else 'n'.
+          Matches view.sql past_180_days CASE.
+        dimension:
+          type: categorical
+          label: past_180_days
+
+      - name: new_frauds
+        description: >
+          Count of flagged_fraud rows sharing this timestamp_added (pre-
+          aggregated; repeated on every merchant row for that capture day).
+
+      - name: gmv_30d
+        description: >
+          SUM of fact_trans_detail.gmv for the merchant with order_time in
+          [timestamp_added - 31*86400, timestamp_added], after dt >= 2021-11-01.
+
+      - name: balance_when_banned
+        description: >
+          MAX of FX-converted CONFIRMED ledger balance (local / conversion_rate
+          as bigint) for the merchant as of T-1 created_time, using T-2 SPOT
+          average rates.
+
+    metrics:
+      - name: gmv_30d
+        type: simple
+        label: gmv_30d
+        description: >
+          Sum of 31-day pre-ban GMV at the view grain. Matches view.sql
+          sum(gmv) gmv_30d.
+        agg: sum
+        expr: gmv_30d
+        fill_nulls_with: 0
+
+      - name: balance_when_banned
+        type: simple
+        label: balance_when_banned
+        description: >
+          Max FX-converted CONFIRMED ledger balance at the view grain. Matches
+          view.sql max(s.balance) balance_when_banned.
+        agg: max
+        expr: balance_when_banned
+
+      - name: new_frauds
+        type: simple
+        label: new_frauds
+        description: >
+          Day-level fraud flag count (view.sql new_frauds). Pre-aggregated and
+          repeated per merchant on that timestamp_added; uses max so grouping
+          by flag_date alone keeps the count (sum across merchants would
+          overcount).
+        agg: max
+        expr: new_frauds

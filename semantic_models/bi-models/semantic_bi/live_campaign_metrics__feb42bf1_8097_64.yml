@@ -1,0 +1,330 @@
+version: 2
+
+models:
+  - name: live_campaign_metrics__feb42bf1_8097_64
+    description: >
+      Live Campaign Monitoring funnel metrics logical view for Merchandising /
+      Live Campaign Monitoring / Custom SQL Query. Grain is one row per
+      (collection_id, client, country_code) with pre-aggregated product
+      impressions/clicks, A2C, click-attributed GMV/orders/quantity, and
+      distinct homepage module click/impression users, plus campaign window
+      dates and a derived module label (Banner / Product Tray / Tabbed Module).
+      Excludes catland collections; keeps campaigns with start_date <=
+      current_date. Points at Hive merch live-campaign and 1SS dump models via
+      ref(); does not rewrite physical models.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Live Campaign Monitoring
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b58d63e9-5881-f964-b0dd-75228b407f76,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchandising/live_campaign_monitoring/live_campaign_metrics__feb42bf1_8097_64.json
+          physical_tables:
+            - consumer.merch_live_campaigns
+            - consumer.merch_live_campaigns_a2c_metrics
+            - consumer.merch_live_campaigns_click_gmv
+            - consumer.merch_live_campaigns_homepage_metrics
+            - consumer.merch_live_campaigns_product_metrics
+            - zima_blue.dim_merch_campaign_1ss_dump
+          hive_models:
+            - merch_live_campaigns
+            - merch_live_campaigns_a2c_metrics
+            - merch_live_campaigns_click_gmv
+            - merch_live_campaigns_homepage_metrics
+            - merch_live_campaigns_product_metrics
+            - dim_merch_campaign_1ss_dump
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (collection_id, client, country_code). Upstream fact
+          grains (user × product × module × page × feed × day, etc.) are
+          rolled up in the view CTEs before the FULL OUTER JOIN. Homepage
+          user_click / user_impression are COUNT DISTINCT users with
+          click/impression >= 1 at that grain.
+        usage: >
+          Example group-by: collection_id, client, country_code, module,
+          start_date, end_date. Sum pre-aggregated measure columns to match
+          Custom SQL; ratio / derived metrics recompute from those sums.
+          Filter metric_time / start_date for campaign-start slices. client
+          (group) is the same column as client.
+        query_time_group_by:
+          - collection_id
+          - client
+          - country_code
+          - module
+          - start_date
+          - end_date
+        parity_notes:
+          - >
+            Kept collection_id NOT LIKE 'catland%' on product / a2c / gmv
+            CTEs as view definition (matches Custom SQL).
+          - >
+            Kept start_date <= current_date as view definition (live /
+            started campaigns only).
+          - >
+            mapping CTE uses latest dump.dt partition of
+            dim_merch_campaign_1ss_dump for module_type → Banner /
+            Product Tray / Tabbed Module; product_metrics module fallbacks
+            preserved.
+          - >
+            FULL OUTER JOIN chain joins subsequent legs on imp.* keys
+            (Tableau Custom SQL parity, including null-side match quirks).
+          - >
+            LEFT JOIN merch_live_campaigns on collection_id only — if
+            multiple roster dt partitions exist, join can fan out (same as
+            Custom SQL).
+          - >
+            start_date / end_date cast to date (Tableau DATEPARSE); raw
+            varchar start_date1 / end_date1 map to the same columns.
+          - >
+            duration = date_diff('day', start_date, current_date) materialised
+            as a column for Tableau Duration measure (TODAY()-relative).
+          - >
+            Homepage Module Click / Imp are distinct-user counts at
+            collection × client × country — summing across collections can
+            over-count users (same as Tableau extract).
+    semantic_model:
+      enabled: true
+      name: live_campaign_metrics_feb42bf1_8097_64
+    agg_time_dimension: start_date
+    primary_entity: live_campaign_metrics_slice
+
+    columns:
+      - name: collection_id
+        description: >
+          Trimmed merchandising collection identifier — grain key with client
+          and country_code. Catland-prefixed ids excluded in fact CTEs.
+        dimension:
+          type: categorical
+          label: collection_id
+
+      - name: client
+        description: >
+          Client / platform string from fact CTEs (web, iosapp, androidapp,
+          etc.). Catalog fields client and client (group) both map here.
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Country code from fact CTEs (ISO-style). May be null when upstream
+          enrichment misses.
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: module
+        description: >
+          Derived module display label (Banner, Product Tray, Tabbed Module)
+          from latest 1SS dump module_type with product_metrics module
+          fallbacks. Null when no mapping match (and typically when imp side
+          is null).
+        dimension:
+          type: categorical
+          label: module
+
+      - name: start_date
+        description: >
+          Campaign eligibility window start (cast from merch_live_campaigns
+          varchar YYYY-MM-DD). Day grain; default aggregation time for this
+          model. Catalog start_date / start_date1.
+        granularity: day
+        dimension:
+          type: time
+          label: start_date
+
+      - name: end_date
+        description: >
+          Campaign eligibility window end (cast from merch_live_campaigns
+          varchar YYYY-MM-DD). Day grain. Catalog end_date / end_date1.
+        granularity: day
+        dimension:
+          type: time
+          label: end_date
+
+      - name: refresh_time
+        description: >
+          View refresh timestamp (current_timestamp at query). Not MetricFlow
+          agg time — catalog dimension refresh_time.
+        dimension:
+          type: categorical
+          label: refresh_time
+
+      - name: num_product_impression
+        description: >
+          Pre-aggregated sum of product impression event counts at
+          collection × client × country grain (Item Imp).
+
+      - name: num_product_click
+        description: >
+          Pre-aggregated sum of product click event counts at
+          collection × client × country grain (Item Click).
+
+      - name: a2c
+        description: >
+          Pre-aggregated sum of add-to-cart event counts at
+          collection × client × country grain (A2C).
+
+      - name: gmv
+        description: >
+          Pre-aggregated sum of click-attributed GMV at
+          collection × client × country grain.
+
+      - name: orders
+        description: >
+          Pre-aggregated sum of click-attributed order-line counts at
+          collection × client × country grain.
+
+      - name: quantity
+        description: >
+          Pre-aggregated sum of click-attributed purchased units at
+          collection × client × country grain.
+
+      - name: user_click
+        description: >
+          Distinct users with homepage module user_click >= 1 at
+          collection × client × country grain (Module Click).
+
+      - name: user_impression
+        description: >
+          Distinct users with homepage module user_impression >= 1 at
+          collection × client × country grain (Module Imp).
+
+      - name: duration
+        description: >
+          Days from campaign start_date to current_date
+          (Tableau Duration / DATEDIFF). Constant per campaign at a given
+          refresh — use max/avg, not sum, when rolling up.
+
+    metrics:
+      - name: a2c
+        type: simple
+        label: A2C
+        description: >
+          Sum of pre-aggregated add-to-cart counts at live-campaign metrics
+          extract grain.
+        agg: sum
+        expr: a2c
+        fill_nulls_with: 0
+
+      - name: item_click
+        type: simple
+        label: Item Click
+        description: >
+          Sum of pre-aggregated product click counts at extract grain.
+        agg: sum
+        expr: num_product_click
+        fill_nulls_with: 0
+
+      - name: item_imp
+        type: simple
+        label: Item Imp
+        description: >
+          Sum of pre-aggregated product impression counts at extract grain.
+        agg: sum
+        expr: num_product_impression
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: GMV
+        description: >
+          Sum of pre-aggregated click-attributed GMV at extract grain.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: orders
+        type: simple
+        label: orders
+        description: >
+          Sum of pre-aggregated click-attributed order-line counts at extract
+          grain.
+        agg: sum
+        expr: orders
+        fill_nulls_with: 0
+
+      - name: quantity
+        type: simple
+        label: quantity
+        description: >
+          Sum of pre-aggregated click-attributed quantities at extract grain.
+        agg: sum
+        expr: quantity
+        fill_nulls_with: 0
+
+      - name: module_click
+        type: simple
+        label: Module Click
+        description: >
+          Sum of distinct homepage module click-user counts at extract grain.
+        agg: sum
+        expr: user_click
+        fill_nulls_with: 0
+
+      - name: module_imp
+        type: simple
+        label: Module Imp
+        description: >
+          Sum of distinct homepage module impression-user counts at extract
+          grain.
+        agg: sum
+        expr: user_impression
+        fill_nulls_with: 0
+
+      - name: duration
+        type: simple
+        label: Duration
+        description: >
+          Days from start_date to current_date (Tableau
+          DATEDIFF('day', start_date, TODAY())). Uses max so rollups do not
+          inflate day counts.
+        agg: max
+        expr: duration
+
+      - name: a2cr
+        type: ratio
+        label: A2CR
+        description: SUM(a2c) / SUM(num_product_click).
+        numerator: a2c
+        denominator: item_click
+
+      - name: aiv
+        type: ratio
+        label: AIV
+        description: SUM(gmv) / SUM(quantity).
+        numerator: gmv
+        denominator: quantity
+
+      - name: checkout_rate
+        type: ratio
+        label: Checkout Rate
+        description: SUM(orders) / SUM(a2c).
+        numerator: orders
+        denominator: a2c
+
+      - name: item_ctr
+        type: ratio
+        label: Item CTR
+        description: SUM(num_product_click) / SUM(num_product_impression).
+        numerator: item_click
+        denominator: item_imp
+
+      - name: module_ctr
+        type: ratio
+        label: Module CTR
+        description: SUM(user_click) / SUM(user_impression).
+        numerator: module_click
+        denominator: module_imp
+
+      - name: rpm
+        type: derived
+        label: RPM
+        description: >
+          1000 * SUM(gmv) / SUM(num_product_impression) — GMV per thousand
+          item impressions.
+        expr: gmv * 1000.0 / nullif(item_imp, 0)
+        input_metrics:
+          - name: gmv
+          - name: item_imp

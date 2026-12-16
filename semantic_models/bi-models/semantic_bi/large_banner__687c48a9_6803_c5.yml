@@ -1,0 +1,134 @@
+version: 2
+
+models:
+  - name: large_banner__687c48a9_6803_c5
+    description: >
+      Large / top promo banner engagement logical view for Merchandising /
+      Merchandising Dashboard - New / Custom SQL Query. Grain is one row per
+      (dt, client, country_code) with pre-aggregated new_top_promo_banner
+      impression and click counts from sweeper_pt.homepage_actions via
+      ref('homepage_actions'). Does not rewrite the Hive physical model.
+    config:
+      meta:
+        tableau:
+          project: Merchandising
+          workbook: Merchandising Dashboard - New
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,22a1ecc4-a61c-a702-b263-31ecf477d870,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/merchandising/merchandising_dashboard_new/large_banner__687c48a9_6803_c5.json
+          physical_tables:
+            - sweeper_pt.homepage_actions
+          hive_models:
+            - homepage_actions
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (dt, client, country_code) after filtering to
+          new_top_promo_banner impressions
+          (action = impress_top_promo_banner_item) and core-module clicks
+          (action = click_homepage_module, module_click_type =
+          click_on_core_module). Measures are pre-aggregated event counts
+          at that grain.
+        usage: >
+          Filter metric_time / dt at query time (Tableau extract used
+          dt >= date '2024-01-01'). Example group-by: dt, client,
+          country_code. Summing pre-aggregated amt_banner_* columns matches
+          the Custom SQL; ctr is sum(clicks) / sum(impressions).
+        query_time_filters:
+          - "dt >= date '2024-01-01' (Tableau extract window; omitted from view SQL)"
+        query_time_group_by:
+          - dt
+          - client
+          - country_code
+        parity_notes:
+          - >
+            Kept action/module (and module_click_type) filters as view
+            definition — they define which homepage events count as banner
+            impressions vs clicks.
+          - >
+            Omitted extract window dt >= '2024-01-01' as query-time filter
+            (same pattern as other Tableau datasource models).
+          - >
+            Matched view.sql CASE expressions and GROUP BY dt, _client,
+            _country_code. Hive wrapper already exposes dt as DATE;
+            _client / _country_code renamed to client / country_code.
+          - >
+            Commented collection_id and distinct-user banner metrics in
+            view.sql are not active and are omitted.
+          - >
+            No joins — single ref('homepage_actions'). Pre-aggregated grain
+            preserved so MetricFlow sum of amt_banner_* matches Tableau.
+    semantic_model:
+      enabled: true
+      name: large_banner_687c48a9_6803_c5
+    agg_time_dimension: dt
+    primary_entity: large_banner_slice
+
+    columns:
+      - name: dt
+        description: >
+          Hive partition date from homepage_actions (cast to DATE upstream).
+          Day-grain aggregation time for this view; slice key with client
+          and country_code.
+        granularity: day
+        dimension:
+          type: time
+          label: dt
+          is_partition: true
+
+      - name: client
+        description: >
+          Client / platform channel from homepage_actions._client
+          (web, iosapp, androidapp, mobileweb, ...).
+        dimension:
+          type: categorical
+          label: client
+
+      - name: country_code
+        description: >
+          Request country code from homepage_actions._country_code
+          (ISO-style codes such as US, CA, GB).
+        dimension:
+          type: categorical
+          label: country_code
+
+      - name: amt_banner_impression
+        description: >
+          Pre-aggregated count of new_top_promo_banner item impressions
+          (action = impress_top_promo_banner_item) on this
+          (dt, client, country_code) slice.
+
+      - name: amt_banner_click
+        description: >
+          Pre-aggregated count of new_top_promo_banner core-module clicks
+          (action = click_homepage_module, module_click_type =
+          click_on_core_module) on this (dt, client, country_code) slice.
+
+    metrics:
+      - name: amt_banner_impression
+        type: simple
+        label: amt_banner_impression
+        description: >
+          Sum of pre-aggregated new_top_promo_banner impression event
+          counts.
+        agg: sum
+        expr: amt_banner_impression
+        fill_nulls_with: 0
+
+      - name: amt_banner_click
+        type: simple
+        label: amt_banner_click
+        description: >
+          Sum of pre-aggregated new_top_promo_banner core-module click
+          event counts.
+        agg: sum
+        expr: amt_banner_click
+        fill_nulls_with: 0
+
+      - name: ctr
+        type: ratio
+        label: CTR
+        description: >
+          Banner click-through rate:
+          sum(amt_banner_click) / sum(amt_banner_impression).
+        numerator: amt_banner_click
+        denominator: amt_banner_impression

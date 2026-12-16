@@ -1,0 +1,602 @@
+version: 2
+
+models:
+  - name: new_new_merchant_stats__af3797be_3d16_ac
+    description: >
+      New new merchant stats Custom SQL for Tableau Supply Data /
+      Weekly Exec Business Review. Logical view over
+      wish.dim_all_merchants, supply.merchant_quality_score,
+      wish.fact_trans_detail, sweeper.product_feedback_rating, and
+      sweeper.merchant_fine_audit. Grain is one row per
+      (reg_month, merchant_country, state, wss_tier, aov_bucket) with
+      pre-aggregated registration, order, BBE, and WSS measures, left-
+      joined to platform monthly totals — matching catalog view.sql.
+    config:
+      meta:
+        tableau:
+          project: Supply Data
+          workbook: Weekly Exec Business Review
+          view: Custom SQL Query
+          urn: "urn:li:dataset:(urn:li:dataPlatform:tableau,b43c8d30-f2eb-b4c6-1455-3992bc56414e,PROD)"
+          catalog: semantic_layer/prompts/src/tableau/supply_data/weekly_exec_business_review/new_new_merchant_stats__af3797be_3d16_ac.json
+          physical_tables:
+            - supply.merchant_quality_score
+            - sweeper.merchant_fine_audit
+            - sweeper.product_feedback_rating
+            - wish.dim_all_merchants
+            - wish.fact_trans_detail
+          hive_models:
+            - merchant_quality_score
+            - merchant_fine_audit
+            - product_feedback_rating
+            - wish__dim_all_merchants
+            - fact_trans_detail
+        timezone: America/Los_Angeles
+        grain: >
+          One row per (reg_month, merchant_country, state, wss_tier,
+          aov_bucket) after LEFT JOINing merchant-lifetime txn / BBE
+          pivots onto the new-merchant cohort, pre-aggregating counts
+          and GMV, then LEFT JOINing platform monthly totals on
+          reg_month = order_month.
+        usage: >
+          Group by reg_month, merchant_country, state, wss_tier,
+          aov_bucket (and/or metric_time__month). Additive pre-agg
+          measures (gmv, m_txn, *_gmv, *_m_txn, merchant counts) SUM
+          correctly across a subset of those dimensions; merchants can
+          appear in multiple aov_bucket / state / wss_tier /
+          merchant_country slices so summing reg_merchant_count across
+          those dims can overcount. Ratio % metrics use SUM(num)/SUM(den)
+          except New Merchant GMV%/Order% which use SUM / AVG(platform_*).
+          Avg Tier is query-time (categorical CASE over Avg Score).
+        query_time_filters: []
+        query_time_group_by:
+          - reg_month
+          - merchant_country
+          - state
+          - wss_tier
+          - aov_bucket
+        unbound_fields:
+          - >
+            Avg Tier — Tableau IF/ELSEIF over
+            SUM(sum_score)/SUM(wss_merchant_count) mapping to Platinum /
+            Gold / Silver / Bronze / Ban. MetricFlow metrics are numeric;
+            derive from avg_score (ratio) at query time.
+          - >
+            merchant_country, state (role null) — bound to
+            merchant_country; use merchant_country (+ state) group-by.
+        parity_notes:
+          - >
+            Baked ObjectId-prefix cohort floor
+            from_base(substr(merchant_id,1,8),16) > 1641024000
+            (2022-01-01 UTC) and is_store_merchant like 'False'.
+          - >
+            Baked extract floors from view.sql: fact_trans_detail /
+            merchant_fine_audit dt >= 2022-01-01; product_feedback_rating
+            dt >= 2021-12-21; merchant_fine_audit ObjectId-day >=
+            2022-01-01 America/Los_Angeles; platform_order also requires
+            date_format(from_unixtime(order_time),'%Y-%m-%d') >=
+            '2022-01-01'.
+          - >
+            Baked order population filters: order_approved_time and
+            released_to_merchant_time not null; is_ltd_product is null
+            or 'false'.
+          - >
+            BBE classification priority SNAD → INR → Bad_review →
+            non_bbe via IN-subquery membership (same as view.sql).
+          - >
+            merchant_fine_audit.type renamed to fine_type_code in Hive
+            wrapper; filter fine_type_code in (25,24,19,20).
+          - >
+            txn / bbe are lifetime aggregates per merchant (no
+            order_month grain), unlike sibling new_monthly_stats_of_new_merchant.
+          - >
+            platform_gmv / platform_m_txn join on reg_month = order_month;
+            New Merchant GMV%/Order% use AVG(platform_*) as denominator
+            (Tableau AVG over the joined monthly platform totals).
+          - >
+            state labels follow view.sql CASE (Pending/Approved/...),
+            not wish__dim_all_merchants.merchant_state_name (UPPER).
+          - >
+            avg_score is AVG(score) at extract grain; metric uses
+            average. Catalog Avg Score ratio uses
+            SUM(sum_score)/SUM(wss_merchant_count).
+          - >
+            Pre-aggregated DISTINCT counts (reg_merchant_count,
+            merchant_with_order_count, etc.) can overcount when SUM'd
+            across aov_bucket / state / wss_tier / merchant_country
+            slices that split the same merchant.
+    semantic_model:
+      enabled: true
+      name: new_new_merchant_stats_af3797be_3d16_ac
+    agg_time_dimension: reg_month
+    primary_entity: new_new_merchant_stats_row
+
+    columns:
+      - name: reg_month
+        description: >
+          Merchant registration month from ObjectId prefix
+          date_trunc('month', from_unixtime(from_base(substr(merchant_id,1,8),16))).
+          Default metric time; month grain. Tableau field Reg Month.
+        granularity: month
+        dimension:
+          type: time
+          label: Reg Month
+
+      - name: merchant_country
+        description: >
+          Merchant country from dim_all_merchants. Tableau field
+          Merchant Country / merchant_country.
+        dimension:
+          type: categorical
+          label: Merchant Country
+
+      - name: state
+        description: >
+          Merchant state label from view.sql CASE on merchant_state
+          (Pending/Approved/Disabled/Vacation/Wish_Express_Only/Others).
+          Tableau field state.
+        dimension:
+          type: categorical
+          label: state
+
+      - name: wss_tier
+        description: >
+          Wish seller score tier from merchant_quality_score (left join;
+          null when unassessed / missing). Tableau field WSS Tier.
+        dimension:
+          type: categorical
+          label: WSS Tier
+
+      - name: aov_bucket
+        description: >
+          AOV bucket from merchant lifetime txn AOV: No Sale / 0-10 /
+          10-20 / 20-50 / 50+. Tableau field AOV Bucket.
+        dimension:
+          type: categorical
+          label: AOV Bucket
+
+      - name: reg_merchant_count
+        description: >
+          Pre-aggregated COUNT(DISTINCT merchant_id) at extract grain.
+
+      - name: onboarded_merchant_count
+        description: >
+          Pre-aggregated COUNT(DISTINCT merchant_id) where
+          onboarding_completed = 'True'.
+
+      - name: wss_merchant_count
+        description: >
+          Pre-aggregated COUNT(DISTINCT merchant_id) where
+          wss_tier != 'Unassessed'.
+
+      - name: overwrite_merchant_count
+        description: >
+          Pre-aggregated COUNT(DISTINCT merchant_id) where
+          is_overwrite = 1.
+
+      - name: merchant_with_order_count
+        description: >
+          Pre-aggregated COUNT(DISTINCT txn.merchant_id) at extract grain.
+
+      - name: gmv
+        description: >
+          Pre-aggregated SUM of merchant lifetime GMV at extract grain.
+
+      - name: m_txn
+        description: >
+          Pre-aggregated SUM of merchant lifetime distinct
+          m_transaction_id counts at extract grain.
+
+      - name: snad_gmv
+        description: >
+          Pre-aggregated SNAD-classified GMV at extract grain.
+
+      - name: inr_gmv
+        description: >
+          Pre-aggregated INR-classified GMV at extract grain.
+
+      - name: bad_review_gmv
+        description: >
+          Pre-aggregated bad-review-classified GMV at extract grain.
+
+      - name: non_bbe_gmv
+        description: >
+          Pre-aggregated non-BBE GMV at extract grain.
+
+      - name: snad_m_txn
+        description: >
+          Pre-aggregated SNAD-classified order counts at extract grain.
+
+      - name: inr_m_txn
+        description: >
+          Pre-aggregated INR-classified order counts at extract grain.
+
+      - name: bad_review_m_txn
+        description: >
+          Pre-aggregated bad-review-classified order counts at extract grain.
+
+      - name: non_bbe_m_txn
+        description: >
+          Pre-aggregated non-BBE order counts at extract grain.
+
+      - name: avg_score
+        description: >
+          Pre-aggregated AVG(score) of assessed WSS scores at extract grain.
+
+      - name: sum_score
+        description: >
+          Pre-aggregated SUM(score) at extract grain.
+
+      - name: platform_gmv
+        description: >
+          Platform monthly GMV joined on reg_month = order_month.
+
+      - name: platform_m_txn
+        description: >
+          Platform monthly distinct order count joined on
+          reg_month = order_month.
+
+    metrics:
+      - name: reg_merchant_count
+        type: simple
+        label: reg_merchant_count
+        description: >
+          Sum of pre-aggregated distinct registered merchants at extract
+          grain. Catalog bound_formula reg_merchant_count.
+        agg: sum
+        expr: reg_merchant_count
+        fill_nulls_with: 0
+
+      - name: onboarded_merchant_count
+        type: simple
+        label: onboarded_merchant_count
+        description: >
+          Sum of pre-aggregated distinct onboarded merchants at extract
+          grain. Catalog bound_formula onboarded_merchant_count.
+        agg: sum
+        expr: onboarded_merchant_count
+        fill_nulls_with: 0
+
+      - name: wss_merchant_count
+        type: simple
+        label: wss_merchant_count
+        description: >
+          Sum of pre-aggregated distinct assessed-WSS merchants at
+          extract grain. Catalog bound_formula wss_merchant_count.
+        agg: sum
+        expr: wss_merchant_count
+        fill_nulls_with: 0
+
+      - name: overwrite_merchant_count
+        type: simple
+        label: overwrite_merchant_count
+        description: >
+          Sum of pre-aggregated distinct overwrite merchants at extract
+          grain. Catalog bound_formula overwrite_merchant_count.
+        agg: sum
+        expr: overwrite_merchant_count
+        fill_nulls_with: 0
+
+      - name: merchant_with_order_count
+        type: simple
+        label: merchant_with_order_count
+        description: >
+          Sum of pre-aggregated distinct merchants with orders at
+          extract grain. Catalog bound_formula merchant_with_order_count.
+        agg: sum
+        expr: merchant_with_order_count
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: gmv
+        description: >
+          Sum of pre-aggregated GMV at extract grain. Catalog
+          bound_formula gmv.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: m_txn
+        type: simple
+        label: m_txn
+        description: >
+          Sum of pre-aggregated order counts at extract grain. Catalog
+          bound_formula m_txn.
+        agg: sum
+        expr: m_txn
+        fill_nulls_with: 0
+
+      - name: snad_gmv
+        type: simple
+        label: snad_gmv
+        description: >
+          Sum of pre-aggregated SNAD GMV at extract grain. Catalog
+          bound_formula snad_gmv.
+        agg: sum
+        expr: snad_gmv
+        fill_nulls_with: 0
+
+      - name: inr_gmv
+        type: simple
+        label: inr_gmv
+        description: >
+          Sum of pre-aggregated INR GMV at extract grain. Catalog
+          bound_formula inr_gmv.
+        agg: sum
+        expr: inr_gmv
+        fill_nulls_with: 0
+
+      - name: bad_review_gmv
+        type: simple
+        label: bad_review_gmv
+        description: >
+          Sum of pre-aggregated bad-review GMV at extract grain.
+          Catalog bound_formula bad_review_gmv.
+        agg: sum
+        expr: bad_review_gmv
+        fill_nulls_with: 0
+
+      - name: non_bbe_gmv
+        type: simple
+        label: non_bbe_gmv
+        description: >
+          Sum of pre-aggregated non-BBE GMV at extract grain. Catalog
+          bound_formula non_bbe_gmv.
+        agg: sum
+        expr: non_bbe_gmv
+        fill_nulls_with: 0
+
+      - name: snad_m_txn
+        type: simple
+        label: snad_m_txn
+        description: >
+          Sum of pre-aggregated SNAD order counts at extract grain.
+          Catalog bound_formula snad_m_txn.
+        agg: sum
+        expr: snad_m_txn
+        fill_nulls_with: 0
+
+      - name: inr_m_txn
+        type: simple
+        label: inr_m_txn
+        description: >
+          Sum of pre-aggregated INR order counts at extract grain.
+          Catalog bound_formula inr_m_txn.
+        agg: sum
+        expr: inr_m_txn
+        fill_nulls_with: 0
+
+      - name: bad_review_m_txn
+        type: simple
+        label: bad_review_m_txn
+        description: >
+          Sum of pre-aggregated bad-review order counts at extract
+          grain. Catalog bound_formula bad_review_m_txn.
+        agg: sum
+        expr: bad_review_m_txn
+        fill_nulls_with: 0
+
+      - name: non_bbe_m_txn
+        type: simple
+        label: non_bbe_m_txn
+        description: >
+          Sum of pre-aggregated non-BBE order counts at extract grain.
+          Catalog bound_formula non_bbe_m_txn.
+        agg: sum
+        expr: non_bbe_m_txn
+        fill_nulls_with: 0
+
+      - name: avg_score
+        type: simple
+        label: avg_score
+        description: >
+          Average of pre-aggregated AVG(score) at extract grain.
+          Catalog bound_formula avg_score.
+        agg: average
+        expr: avg_score
+
+      - name: sum_score
+        type: simple
+        label: sum_score
+        description: >
+          Sum of pre-aggregated SUM(score) at extract grain. Catalog
+          bound_formula sum_score.
+        agg: sum
+        expr: sum_score
+        fill_nulls_with: 0
+
+      - name: platform_gmv
+        type: simple
+        label: platform_gmv
+        description: >
+          Sum of joined platform monthly GMV at extract grain. Catalog
+          bound_formula platform_gmv.
+        agg: sum
+        expr: platform_gmv
+        fill_nulls_with: 0
+
+      - name: platform_gmv_avg
+        type: simple
+        label: platform_gmv (avg)
+        description: >
+          Average of joined platform monthly GMV — denominator for
+          New Merchant GMV% (Tableau AVG(platform_gmv)).
+        agg: average
+        expr: platform_gmv
+
+      - name: platform_m_txn
+        type: simple
+        label: platform_m_txn
+        description: >
+          Sum of joined platform monthly order counts at extract grain.
+          Catalog bound_formula platform_m_txn.
+        agg: sum
+        expr: platform_m_txn
+        fill_nulls_with: 0
+
+      - name: platform_m_txn_avg
+        type: simple
+        label: platform_m_txn (avg)
+        description: >
+          Average of joined platform monthly order counts — denominator
+          for New Merchant Order% (Tableau AVG(platform_m_txn)).
+        agg: average
+        expr: platform_m_txn
+
+      - name: approved_merchant
+        type: simple
+        label: Approved Merchant
+        description: >
+          SUM(IF state = 'Approved' then reg_merchant_count else 0).
+          Catalog Approved Merchant.
+        agg: sum
+        expr: "case when state = 'Approved' then reg_merchant_count else 0 end"
+        fill_nulls_with: 0
+
+      - name: total_bbe_gmv
+        type: simple
+        label: Total BBE GMV
+        description: >
+          SUM(inr_gmv)+SUM(snad_gmv)+SUM(bad_review_gmv). Catalog
+          Total BBE GMV.
+        agg: sum
+        expr: coalesce(inr_gmv, 0) + coalesce(snad_gmv, 0) + coalesce(bad_review_gmv, 0)
+        fill_nulls_with: 0
+
+      - name: total_bbe_m_txn
+        type: simple
+        label: Total BBE Orders
+        description: >
+          SUM(bad_review_m_txn+snad_m_txn+inr_m_txn). Numerator for
+          Total BBE Order%.
+        agg: sum
+        expr: coalesce(bad_review_m_txn, 0) + coalesce(snad_m_txn, 0) + coalesce(inr_m_txn, 0)
+        fill_nulls_with: 0
+
+      - name: avg_score_ratio
+        type: ratio
+        label: Avg Score
+        description: >
+          SUM(sum_score)/SUM(wss_merchant_count). Catalog Avg Score.
+        numerator: sum_score
+        denominator: wss_merchant_count
+
+      - name: merchant_approval_rate
+        type: ratio
+        label: Merchant Approval Rate
+        description: >
+          SUM(IF state='Approved' then reg_merchant_count else 0) /
+          SUM(reg_merchant_count). Catalog Merchant Approval Rate.
+        numerator: approved_merchant
+        denominator: reg_merchant_count
+
+      - name: merchant_onboard_rate
+        type: ratio
+        label: Merchant Onboard Rate
+        description: >
+          SUM(onboarded_merchant_count)/SUM(reg_merchant_count). Catalog
+          Merchant Onboard Rate.
+        numerator: onboarded_merchant_count
+        denominator: reg_merchant_count
+
+      - name: merchant_with_order_rate
+        type: ratio
+        label: Merchant with Order Rate
+        description: >
+          SUM(merchant_with_order_count)/SUM(reg_merchant_count). Catalog
+          Merchant with Order Rate.
+        numerator: merchant_with_order_count
+        denominator: reg_merchant_count
+
+      - name: new_merchant_aov
+        type: ratio
+        label: New Merchant AOV
+        description: >
+          SUM(gmv)/SUM(m_txn). Catalog New Merchant AOV.
+        numerator: gmv
+        denominator: m_txn
+
+      - name: new_merchant_gmv_pct
+        type: ratio
+        label: New Merchant GMV%
+        description: >
+          SUM(gmv)/AVG(platform_gmv). Catalog New Merchant GMV%.
+        numerator: gmv
+        denominator: platform_gmv_avg
+
+      - name: new_merchant_order_pct
+        type: ratio
+        label: New Merchant Order%
+        description: >
+          SUM(m_txn)/AVG(platform_m_txn). Catalog New Merchant Order%.
+        numerator: m_txn
+        denominator: platform_m_txn_avg
+
+      - name: total_bbe_gmv_pct
+        type: ratio
+        label: Total BBE GMV%
+        description: >
+          SUM(bad_review_gmv+snad_gmv+inr_gmv)/SUM(gmv). Catalog
+          Total BBE GMV%.
+        numerator: total_bbe_gmv
+        denominator: gmv
+
+      - name: total_bbe_order_pct
+        type: ratio
+        label: Total BBE Order%
+        description: >
+          SUM(bad_review_m_txn+snad_m_txn+inr_m_txn)/SUM(m_txn). Catalog
+          Total BBE Order%.
+        numerator: total_bbe_m_txn
+        denominator: m_txn
+
+      - name: wss_overwrite_rate
+        type: ratio
+        label: WSS Overwrite Rate
+        description: >
+          SUM(overwrite_merchant_count)/SUM(wss_merchant_count). Catalog
+          WSS Overwrite Rate.
+        numerator: overwrite_merchant_count
+        denominator: wss_merchant_count
+
+      - name: wss_regulate_rate
+        type: ratio
+        label: WSS Regulate Rate
+        description: >
+          SUM(wss_merchant_count)/SUM(reg_merchant_count). Catalog
+          WSS Regulate Rate.
+        numerator: wss_merchant_count
+        denominator: reg_merchant_count
+
+      - name: bad_review_gmv_pct
+        type: ratio
+        label: bad review gmv%
+        description: >
+          SUM(bad_review_gmv)/SUM(gmv). Catalog bad review gmv%.
+        numerator: bad_review_gmv
+        denominator: gmv
+
+      - name: inr_gmv_pct
+        type: ratio
+        label: inr gmv%
+        description: >
+          SUM(inr_gmv)/SUM(gmv). Catalog inr gmv%.
+        numerator: inr_gmv
+        denominator: gmv
+
+      - name: non_bbe_gmv_pct
+        type: ratio
+        label: non bbe gmv%
+        description: >
+          SUM(non_bbe_gmv)/SUM(gmv). Catalog non bbe gmv%.
+        numerator: non_bbe_gmv
+        denominator: gmv
+
+      - name: snad_gmv_pct
+        type: ratio
+        label: snad gmv%
+        description: >
+          SUM(snad_gmv)/SUM(gmv). Catalog snad gmv%.
+        numerator: snad_gmv
+        denominator: gmv

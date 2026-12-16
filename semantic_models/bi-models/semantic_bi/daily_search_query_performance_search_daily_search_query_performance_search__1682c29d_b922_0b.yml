@@ -1,0 +1,268 @@
+version: 2
+
+models:
+  - name: daily_search_query_performance_search_daily_search_query_performance_search__1682c29d_b922_0b
+    description: >
+      Tableau Custom SQL datasource for Consumer Data / Search Main Dash:
+      daily search query performance at grain query × country × gender ×
+      reporting day (dt). Pre-aggregated measures from
+      search.daily_search_query_performance; rate columns are exposed for
+      display but rollups should use ratio metrics.
+    config:
+      meta:
+        tableau:
+          project: Consumer Data
+          workbook: Search Main Dash
+          view: Custom SQL Query
+          urn: urn:li:dataset:(urn:li:dataPlatform:tableau,3ba060cc-7ccd-90a4-e206-045f5f38e5c3,PROD)
+          catalog: semantic_layer/prompts/src/tableau/consumer_data/search_main_dash/daily_search_query_performance_search_daily_search_query_performance_search__1682c29d_b922_0b.json
+          physical_tables:
+            - search.daily_search_query_performance
+          hive_models:
+            - daily_search_query_performance
+        usage: >
+          Query-time group-by dimensions from this catalog: country, dt,
+          query. Also group/filter by gender (catalog role=measure is
+          misclassified; treat as categorical). Always filter metric_time /
+          dt first for partition pruning. Pre-aggregated grain — sum stored
+          additive measures for multi-day / multi-query rollups; use ratio
+          metrics (not sum of precomputed rate columns) for per-search
+          rates. searchers and buyers are pre-aggregated COUNT DISTINCT —
+          summing across grain keys overcounts. conversion_rate is items
+          per first-page search (total_quantity / searches), not buyer
+          conversion. Apply the workbook 180-day lookback
+          (dt >= Pacific today - 180) at query time.
+        parity_notes: >
+          Custom SQL WHERE dt >= CAST(DATE_ADD('day', -180,
+          DATE(FROM_UNIXTIME(TO_UNIXTIME(NOW()), 'America/Los_Angeles')))
+          AS VARCHAR) is not baked into this view — query-time filter.
+          dt is date-typed via Hive daily_search_query_performance.dt
+          (source partition dt is varchar YYYY-MM-DD). Catalog fields
+          Gender and Time are role=measure but are not additive measures:
+          gender is a categorical dimension; time is Pacific-midnight
+          epoch seconds exposed as a column only (not a MetricFlow metric
+          or time dimension).
+    semantic_model:
+      enabled: true
+      name: daily_search_query_performance_search_daily_search_query_performance_search_1682c29d_b922_0b
+    agg_time_dimension: dt
+    primary_entity: daily_search_query_performance_search_row
+
+    columns:
+      - name: dt
+        description: >
+          Pacific reporting / Hive partition day (date). Same reporting day
+          as time (Pacific midnight epoch).
+        granularity: day
+        dimension:
+          type: time
+          label: Dt
+          is_partition: true
+
+      - name: country
+        description: >
+          ISO 3166-1 alpha-2 country code (loader top-40 list).
+        dimension:
+          type: categorical
+          label: Country
+
+      - name: query
+        description: >
+          Normalized search query text (high cardinality). Rows require
+          ≥5 distinct searchers upstream.
+        dimension:
+          type: categorical
+          label: Query
+
+      - name: gender
+        description: >
+          User gender code: 1 = Male, 2 = Female. Catalog lists role=measure;
+          modeled as categorical dimension for group-by / filter.
+        dimension:
+          type: categorical
+          label: Gender
+
+      - name: time
+        description: >
+          Pacific-day start as Unix epoch seconds (midnight
+          America/Los_Angeles for the reporting day). Constant per
+          partition; not event time. Catalog role=measure — column only,
+          not aggregated as a metric.
+
+      - name: buyers
+        description: >
+          Distinct purchasing users with gmv > 0 at grain. Pre-aggregated
+          COUNT DISTINCT — sum across days/queries overcounts.
+
+      - name: conversion_rate
+        description: >
+          Precomputed items per first-page search (total_quantity /
+          searches). Prefer the ratio metric conversion_rate for rollups.
+
+      - name: cs_impressions
+        description: >
+          Client-side impression event count from
+          product_boost.daily_impression_truelog (tid IN 234, 235).
+
+      - name: cs_impressions_per
+        description: >
+          Precomputed client-side impressions per first-page search
+          (cs_impressions_per_search). Prefer ratio metric
+          cs_impressions_per for rollups.
+
+      - name: first_page_gmv
+        description: >
+          GMV attributed only to first-page search requests (subset of gmv).
+
+      - name: gmv
+        description: >
+          Total gross merchandise value attributed to searches.
+
+      - name: gmv_per_search
+        description: >
+          Precomputed GMV per first-page search. Prefer ratio metric
+          gmv_per_search for rollups.
+
+      - name: impressions
+        description: >
+          Server-side product impression count from contest_impressions on
+          search.request rows.
+
+      - name: impressions_per_se
+        description: >
+          Precomputed server impressions per first-page search
+          (impressions_per_search). Prefer ratio metric
+          impressions_per_se for rollups.
+
+      - name: search_scrolls
+        description: >
+          Count of search scroll / non-first-page requests
+          (is_first_page = 0; typically tid 235).
+
+      - name: searchers
+        description: >
+          Distinct users who executed the query in the group (≥5 for rows
+          that pass the loader filter). Pre-aggregated COUNT DISTINCT —
+          sum across days/queries overcounts.
+
+      - name: searches
+        description: >
+          Count of first-page search requests (is_first_page = 1; tid 234
+          or 15).
+
+      - name: total_quantity
+        description: >
+          Total purchased item quantity attributed to searches in the group.
+
+    metrics:
+      - name: buyers
+        type: simple
+        label: Buyers
+        description: >
+          Sum of distinct purchasing-user counts at query × country ×
+          gender × day grain. Overcounts users present in multiple grain
+          keys.
+        agg: sum
+        expr: buyers
+        fill_nulls_with: 0
+
+      - name: cs_impressions
+        type: simple
+        label: Cs Impressions
+        description: >
+          Sum of client-side search impression events from
+          product_boost.daily_impression_truelog (tid 234/235).
+        agg: sum
+        expr: cs_impressions
+        fill_nulls_with: 0
+
+      - name: first_page_gmv
+        type: simple
+        label: First Page Gmv
+        description: Sum of GMV attributed only to first-page search requests.
+        agg: sum
+        expr: first_page_gmv
+        fill_nulls_with: 0
+
+      - name: gmv
+        type: simple
+        label: Gmv
+        description: Sum of attributed gross merchandise value.
+        agg: sum
+        expr: gmv
+        fill_nulls_with: 0
+
+      - name: impressions
+        type: simple
+        label: Impressions
+        description: >
+          Sum of server-side product impression counts from search result
+          pages.
+        agg: sum
+        expr: impressions
+        fill_nulls_with: 0
+
+      - name: search_scrolls
+        type: simple
+        label: Search Scrolls
+        description: Sum of search scroll / non-first-page request counts.
+        agg: sum
+        expr: search_scrolls
+        fill_nulls_with: 0
+
+      - name: searchers
+        type: simple
+        label: Searchers
+        description: >
+          Sum of distinct-searcher counts at query × country × gender ×
+          day grain. Overcounts users present in multiple grain keys.
+        agg: sum
+        expr: searchers
+        fill_nulls_with: 0
+
+      - name: searches
+        type: simple
+        label: Searches
+        description: >
+          Sum of first-page search request counts (is_first_page = 1).
+        agg: sum
+        expr: searches
+        fill_nulls_with: 0
+
+      - name: total_quantity
+        type: simple
+        label: Total Quantity
+        description: Sum of purchased item quantity attributed to searches.
+        agg: sum
+        expr: total_quantity
+        fill_nulls_with: 0
+
+      - name: conversion_rate
+        type: ratio
+        label: Conversion Rate
+        description: >
+          Items per first-page search: total_quantity / searches. Tableau
+          labels this "Conversion Rate"; it is not buyers-per-searcher.
+        numerator: total_quantity
+        denominator: searches
+
+      - name: gmv_per_search
+        type: ratio
+        label: Gmv Per Search
+        description: Attributed GMV / first-page searches.
+        numerator: gmv
+        denominator: searches
+
+      - name: cs_impressions_per
+        type: ratio
+        label: cs_impressions_per
+        description: Client-side truelog impressions / first-page searches.
+        numerator: cs_impressions
+        denominator: searches
+
+      - name: impressions_per_se
+        type: ratio
+        label: impressions_per_se
+        description: Server-side product impressions / first-page searches.
+        numerator: impressions
+        denominator: searches
