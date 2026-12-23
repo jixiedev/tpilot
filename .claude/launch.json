@@ -9,8 +9,11 @@
     },
     {
       "name": "frontend",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "frontend", "run", "dev"],
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "export TAHOEPILOT_AUTH_ENABLED=\"$(.venv/bin/python -c 'from tahoepilot.settings.server_config import frontend_env; print(frontend_env()[\"TAHOEPILOT_AUTH_ENABLED\"])' 2>/dev/null || echo false)\"; exec npm --prefix frontend run dev"
+      ],
       "port": 3000
     }
   ]
